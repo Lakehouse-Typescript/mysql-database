@@ -16,12 +16,12 @@ node bin/mysql-database.mjs -e "SELECT 40 + 2 AS answer"
 ```
 
 Run `npm pack` in this directory to create a local package. In a consuming project,
-install the resulting tarball with `npm install /path/to/lakehouse-typescript-mysql-database-0.1.0.tgz`.
+install the resulting tarball with `npm install /path/to/mysql-database-typescript-0.1.0.tgz`.
 
 ## Embed a database
 
 ```js
-import { MySQL } from '@lakehouse-typescript/mysql-database';
+import { MySQL } from 'mysql-database-typescript';
 
 const db = await MySQL.open();
 try {

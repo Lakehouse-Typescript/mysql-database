@@ -1,5 +1,5 @@
 {
-  "name": "@lakehouse-typescript/mysql-database",
+  "name": "mysql-database-typescript",
   "version": "0.1.0",
   "description": "Run MySQL-style SQL in a Node.js application or share a TypeScript database with MySQL clients over TCP.",
   "license": "Apache-2.0",
