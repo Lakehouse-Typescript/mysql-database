@@ -51,5 +51,13 @@
     "embedded",
     "sql",
     "mysql-server"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/mysql-database.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/mysql-database#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/mysql-database/issues"
+  }
 }
