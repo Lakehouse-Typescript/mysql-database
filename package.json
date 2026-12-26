@@ -1,7 +1,7 @@
 {
   "name": "@lakehouse-typescript/mysql-database",
   "version": "0.1.0",
-  "description": "An embedded TypeScript database with MySQL SQL and classic protocol support",
+  "description": "Run MySQL-style SQL in a Node.js application or share a TypeScript database with MySQL clients over TCP.",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {

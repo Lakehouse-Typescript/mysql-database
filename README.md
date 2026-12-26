@@ -1,8 +1,8 @@
-# mysql-database
+# MySQL Database — Embedded SQL for Node.js
 
-Run MySQL-style SQL in a Node.js process or share the same data with MySQL clients over TCP.
-The parser, query engine, and storage layer run in TypeScript. The server uses
-`mysql-protocol` for the classic MySQL protocol.
+Run MySQL-style SQL in a Node.js application or share a TypeScript database with MySQL clients over TCP. The embedded engine handles parsing, queries, and storage. The server uses `mysql-protocol` for the classic MySQL protocol.
+
+[Quick start](#try-it-from-the-checkout) · [Features](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/FEATURES.md) · [Transactions](#transactions) · [MySQL CLI](#connect-with-the-mysql-cli) · [SQL coverage](#sql-coverage)
 
 This package is designed for local applications, development, and integration tests.
 Use Node.js 22.15 or newer.
