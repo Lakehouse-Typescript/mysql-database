@@ -1,0 +1,55 @@
+{
+  "name": "@lakehouse-typescript/mysql-database",
+  "version": "0.1.0",
+  "description": "An embedded TypeScript database with MySQL SQL and classic protocol support",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "mysql-database": "bin/mysql-database.mjs"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepack": "npm run build",
+    "test:reference": "npm run build && node tools/compare.mjs",
+    "format:check": "prettier --check src test tools bin"
+  },
+  "dependencies": {
+    "mysql-protocol": ">=0.2.0",
+    "decimal.js": ">=10"
+  },
+  "devDependencies": {
+    "@types/node": ">=22",
+    "typescript": ">=5.9",
+    "mysql2": ">=3",
+    "prettier": ">=3"
+  },
+  "prettier": {
+    "singleQuote": true,
+    "printWidth": 105
+  },
+  "keywords": [
+    "mysql",
+    "database",
+    "typescript",
+    "embedded",
+    "sql",
+    "mysql-server"
+  ]
+}

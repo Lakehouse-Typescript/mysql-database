@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tgz
+coverage/
+*.log
+.env
+.env.*
+catalog.bin
+.catalog-*.tmp
+.mysql-database.lock
