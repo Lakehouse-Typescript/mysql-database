@@ -160,6 +160,11 @@ process-lifetime socket lock. Use a local filesystem and group writes in transac
 to amortize the full snapshot cost. Back up a closed database by copying its directory.
 The snapshot format belongs to this package.
 
+## Handle errors
+
+Import `MySqlError` from
+`mysql-database-typescript/errors`. Use `code` for the MySQL error name and `sqlState` for its SQLSTATE.
+
 ## Development
 
 ```sh
