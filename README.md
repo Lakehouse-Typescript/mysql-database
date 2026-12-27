@@ -186,6 +186,17 @@ that scratch database on exit. It accepts `MYSQL_REFERENCE_USER` and
 MYSQL_REFERENCE_SOCKET=/path/to/mysql.sock npm run test:reference
 ```
 
+### Compare concurrent transactions
+
+Start two writers from the same snapshot. The transaction suite checks that
+changes to independent tables merge and overlapping changes surface a
+conflict. It also covers savepoints and rollback on exceptions.
+
+```sh
+npm run build
+node --test test/transactions.test.mjs
+```
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
