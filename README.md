@@ -15,10 +15,17 @@ npm run build
 node bin/mysql-database.mjs -e "SELECT 40 + 2 AS answer"
 ```
 
+The command prints the heading `answer` and the value `42`, then exits.
+You can run the embedded example below in the same checkout.
+
 Run `npm pack` in this directory to create a local package. In a consuming project,
 install the resulting tarball with `npm install /path/to/mysql-database-typescript-0.1.0.tgz`.
 
 ## Embed a database
+
+Save this as `products.mjs` and run `node products.mjs`. The prepared
+insert runs twice with different values. The price filter selects Coffee,
+and the decimal price comes back as the exact string `'4.25'`.
 
 ```js
 import { MySQL } from 'mysql-database-typescript';
