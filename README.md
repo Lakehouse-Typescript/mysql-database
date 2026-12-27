@@ -24,8 +24,9 @@ install the resulting tarball with `npm install /path/to/mysql-database-typescri
 ## Embed a database
 
 Save this as `products.mjs` and run `node products.mjs`. The prepared
-insert runs twice with different values. The price filter selects Coffee,
-and the decimal price comes back as the exact string `'4.25'`.
+insert runs twice with different values. Reuse the prepared price filter
+to select Coffee at `'4.00'` and both products at `'3.50'`. Coffee's price
+comes back as the exact string `'4.25'`.
 
 ```js
 import { MySQL } from 'mysql-database-typescript';
@@ -45,11 +46,11 @@ try {
   add.query(['Tea', '3.50']);
   add.query(['Coffee', '4.25']);
 
-  const { rows } = db.query(
+  const byPrice = db.prepare(
     'SELECT name, price FROM products WHERE price >= ? ORDER BY price',
-    ['4.00'],
   );
-  console.log(rows); // [{ name: 'Coffee', price: '4.25' }]
+  console.log(byPrice.query(['4.00']).rows); // [{ name: 'Coffee', price: '4.25' }]
+  console.log(byPrice.query(['3.50']).rows.length); // 2
 } finally {
   await db.close();
 }
