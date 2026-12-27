@@ -2,7 +2,7 @@
 
 Run MySQL-style SQL in a Node.js application or share a TypeScript database with MySQL clients over TCP. The embedded engine handles parsing, queries, and storage. The server uses `mysql-protocol` for the classic MySQL protocol.
 
-[Quick start](#try-it-from-the-checkout) · [Features](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/FEATURES.md) · [Transactions](#transactions) · [MySQL CLI](#connect-with-the-mysql-cli) · [SQL coverage](#sql-coverage)
+[Quick start](#try-it-from-the-checkout) · [Embedded use](#embed-a-database) · [Features](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/FEATURES.md) · [Transactions](#transactions) · [MySQL CLI](#connect-with-the-mysql-cli) · [SQL coverage](#sql-coverage)
 
 This package is designed for local applications, development, and integration tests.
 Use Node.js 22.15 or newer.
@@ -16,7 +16,8 @@ node bin/mysql-database.mjs -e "SELECT 40 + 2 AS answer"
 ```
 
 The command prints the heading `answer` and the value `42`, then exits.
-You can run the embedded example below in the same checkout.
+In the same checkout, use the [embedded example](#embed-a-database) to try
+prepared statements or [start a TCP server](#connect-with-the-mysql-cli) for a MySQL client.
 
 Run `npm pack` in this directory to create a local package. In a consuming project,
 install the resulting tarball with `npm install /path/to/mysql-database-typescript-0.1.0.tgz`.
@@ -70,6 +71,10 @@ database named `shop`. On subsequent opens, the option selects an existing datab
 | `transaction(callback)` | Run a callback in its own session, committing on success and rolling back on error. |
 | `listen(options)` | Start a classic-protocol server backed by the same database. |
 | `close()` | Close servers, discard pending transactions, and release the data directory. |
+
+Use distinct column names for object rows. Both `query()` and prepared `query()` report
+`ER_DUP_FIELDNAME` for repeated names. Use `AS` to name each value or `queryArray()`
+to keep every column in order.
 
 Embedded statements run synchronously. Opening, closing, listening, and transaction callbacks
 return promises. A prepared statement lives as long as its session.

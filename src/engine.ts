@@ -30,9 +30,32 @@ export interface PreparedStatement<R = Record<string, Value>> {
   queryArray(parameters?: readonly Parameter[]): ResultSet;
 }
 function objects<R>(r: ResultSet): QueryResult<R> {
+  const names = new Set<string>();
+  for (const { name } of r.columns) {
+    if (names.has(name))
+      fail(
+        'ER_DUP_FIELDNAME',
+        `Duplicate result column "${name}". Use AS or read by position with queryArray().`,
+      );
+    names.add(name);
+  }
   return {
     ...r,
-    rows: r.rows.map((row) => Object.fromEntries(r.columns.map((c, i) => [c.name, row[i]])) as R),
+    rows: r.rows.map((row) => {
+      const object: Record<string, Value> = {};
+      for (let i = 0; i < r.columns.length; i++) {
+        const name = r.columns[i].name;
+        if (name === '__proto__') {
+          Object.defineProperty(object, name, {
+            value: row[i],
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        } else object[name] = row[i];
+      }
+      return object as R;
+    }),
   };
 }
 function parameter(p: Parameter): Value {

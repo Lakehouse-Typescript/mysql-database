@@ -8,6 +8,23 @@ async function open(t) {
 }
 const code = (name) => (error) => error instanceof MySqlError && error.code === name;
 
+test('object reads protect duplicate names and preserve literal column names', async (t) => {
+  const db = await open(t);
+  const sql = 'SELECT 1 AS item, 2 AS item';
+  const prepared = db.prepare(sql);
+  assert.throws(() => db.query(sql), code('ER_DUP_FIELDNAME'));
+  assert.throws(() => prepared.query(), code('ER_DUP_FIELDNAME'));
+  assert.throws(() => db.query(sql + ' WHERE FALSE'), code('ER_DUP_FIELDNAME'));
+  assert.deepEqual(prepared.queryArray().rows, [[1, 2]]);
+  const [row] = db.query('SELECT 1 AS a, 2 AS `__proto__`, 3 AS `constructor`').rows;
+  assert.equal(Object.getPrototypeOf(row), Object.prototype);
+  assert.deepEqual(Object.entries(row), [
+    ['a', 1],
+    ['__proto__', 2],
+    ['constructor', 3],
+  ]);
+});
+
 test('parameters are values and scripts honor quotes, escapes and comments', async (t) => {
   const db = await open(t);
   const sets = db.exec(
