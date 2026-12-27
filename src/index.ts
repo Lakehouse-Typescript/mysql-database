@@ -146,3 +146,4 @@ export class MySQL {
     return this.close();
   }
 }
+export { isMySqlError } from './error-catalog.js';

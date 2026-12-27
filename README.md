@@ -162,8 +162,10 @@ The snapshot format belongs to this package.
 
 ## Handle errors
 
-Import `MySqlError` from
-`mysql-database-typescript/errors`. Use `code` for the MySQL error name and `sqlState` for its SQLSTATE.
+Import `isMySqlError` from `mysql-database-typescript` or
+`mysql-database-typescript/errors`. `isMySqlError(error, 'ER_DUP_ENTRY')`
+narrows `error.code` to `'ER_DUP_ENTRY'`. Pass several values to match any of
+them, or just `error` to match the class. Read `sqlState` for its SQLSTATE.
 
 ## Development
 
