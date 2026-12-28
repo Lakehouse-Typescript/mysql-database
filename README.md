@@ -2,9 +2,11 @@
 
 Run MySQL-style queries in memory or on disk. Use prepared statements in your application, share a local database with a MySQL client over TCP or create a fresh database for each integration test.
 
-Node.js 22.15+ · [`mysql-database-typescript` on npm](https://www.npmjs.com/package/mysql-database-typescript) · [Features](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/FEATURES.md) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`mysql-database-typescript` on npm](https://www.npmjs.com/package/mysql-database-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
-## Install
+<a id="install"></a>
+
+## Quick start
 
 ```sh
 npm install mysql-database-typescript
