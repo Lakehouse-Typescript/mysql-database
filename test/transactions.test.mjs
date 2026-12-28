@@ -159,3 +159,79 @@ test('the initial database name persists even before the first statement', async
   t.after(() => reopened.close());
   assert.deepEqual(reopened.queryArray('select database()').rows, [['warehouse']]);
 });
+
+test('writers merge disjoint composite keys, inserts, deletes and savepoints', async (t) => {
+  const db = await MySQL.open();
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE item(region varchar(8), id int, value int unique, primary key(region,id));
+    INSERT INTO item VALUES ('EU',1,10),('EU',2,20),('US',1,30)`);
+  const a = db.connect(),
+    b = db.connect();
+  a.exec(
+    "BEGIN; UPDATE item SET value=11 WHERE region='eu' AND id=1; SAVEPOINT s; DELETE FROM item WHERE id=2; ROLLBACK TO s",
+  );
+  b.exec(
+    "BEGIN; UPDATE item SET value=21 WHERE id=2; DELETE FROM item WHERE region='US'; INSERT INTO item VALUES ('US',3,40); COMMIT",
+  );
+  a.exec("INSERT INTO item VALUES ('US',4,50); COMMIT");
+  assert.deepEqual(db.queryArray('SELECT * FROM item ORDER BY region,id').rows, [
+    ['EU', 1, 11],
+    ['EU', 2, 21],
+    ['US', 3, 40],
+    ['US', 4, 50],
+  ]);
+  a.exec('BEGIN; UPDATE item SET value=90 WHERE id=1');
+  b.exec('UPDATE item SET value=90 WHERE id=2');
+  assert.throws(() => a.query('COMMIT'), { code: 'ER_LOCK_DEADLOCK' });
+  assert.equal(db.queryArray('SELECT value FROM item WHERE id=1').rows[0][0], 11);
+  a.exec("BEGIN; INSERT INTO item VALUES ('eU',7,71)");
+  b.exec("INSERT INTO item VALUES ('EU',7,72)");
+  assert.throws(() => a.query('COMMIT'), { code: 'ER_LOCK_DEADLOCK' });
+});
+
+test('schema replacement and overlapping row writes cannot resurrect a stale snapshot', async (t) => {
+  const db = await setup(t),
+    a = db.connect();
+  for (const statement of [
+    'UPDATE t SET n=3 WHERE id=1',
+    'ALTER TABLE t MODIFY n BIGINT',
+    'TRUNCATE TABLE t',
+  ]) {
+    a.exec('BEGIN; DELETE FROM t WHERE id=1; INSERT INTO other VALUES (4)');
+    db.query(statement);
+    assert.throws(() => a.query('COMMIT'), { code: 'ER_LOCK_DEADLOCK' });
+    assert.deepEqual(db.queryArray('SELECT * FROM other').rows, []);
+  }
+  assert.deepEqual(db.queryArray('SELECT * FROM t').rows, []);
+});
+
+test('MODIFY converts rows, keeps indexes, validates references and publishes atomically', async (t) => {
+  const db = await MySQL.open();
+  t.after(() => db.close());
+  db.exec(
+    "CREATE TABLE account(id SERIAL PRIMARY KEY, balance VARCHAR(20) UNIQUE); INSERT INTO account(balance) VALUES ('22'),('500')",
+  );
+  assert.throws(() => db.query('ALTER TABLE account MODIFY COLUMN balance TINYINT'), {
+    code: 'ER_WARN_DATA_OUT_OF_RANGE',
+  });
+  assert.deepEqual(db.queryArray('SELECT balance FROM account ORDER BY id').rows, [['22'], ['500']]);
+  db.exec(
+    'ALTER TABLE account MODIFY balance BIGINT NOT NULL DEFAULT 0; INSERT INTO account(id) VALUES (DEFAULT)',
+  );
+  assert.deepEqual(db.queryArray('SELECT * FROM account ORDER BY id').rows, [
+    [1, 22],
+    [2, 500],
+    [3, 0],
+  ]);
+  assert.throws(() => db.query('INSERT INTO account(balance) VALUES (22)'), { code: 'ER_DUP_ENTRY' });
+  db.exec(
+    'CREATE TABLE child(account_id BIGINT UNSIGNED, FOREIGN KEY(account_id) REFERENCES account(id))',
+  );
+  assert.throws(() => db.query('ALTER TABLE account MODIFY id INT UNSIGNED AUTO_INCREMENT'), {
+    code: 'ER_CANNOT_ADD_FOREIGN',
+  });
+  db.exec('ALTER TABLE account ADD COLUMN memo VARCHAR(6)');
+  assert.throws(() => db.query('ALTER TABLE account MODIFY memo VARCHAR(8) NOT NULL'), {
+    code: 'ER_INVALID_USE_OF_NULL',
+  });
+});

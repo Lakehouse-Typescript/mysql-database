@@ -1,6 +1,9 @@
 import { MySqlError, MySqlServerStatus as Status } from 'mysql-protocol';
 import {
   database,
+  indexOf,
+  type Table,
+  type Row,
   fail,
   lower,
   output,
@@ -17,8 +20,8 @@ import {
 } from './model.js';
 import { access } from './access.js';
 import { parse } from './parser.js';
-import { ddl, metadata, show, foreignCheck } from './schema.js';
-import { evaluate, text } from './expressions.js';
+import { ddl, metadata, show, foreignCheck, checkRows } from './schema.js';
+import { evaluate, text, key } from './expressions.js';
 import { select } from './select.js';
 import { insert, mutate } from './mutations.js';
 import type { Storage } from './storage.js';
@@ -69,6 +72,42 @@ function parameter(p: Parameter): Value {
 function clone(catalog: Catalog): Catalog {
   return new Map([...catalog].map(([db, tables]) => [db, new Map(tables)]));
 }
+function conflict(): never {
+  return fail('ER_LOCK_DEADLOCK', 'Concurrent write. Retry the transaction.');
+}
+
+// Unchanged rows keep their identity across snapshots. A replacement, even one
+// with identical values, is a write. DDL and TRUNCATE replace the table lineage.
+function mergeRows(base: Table, staged: Table, latest: Table, ctx: Context, db: string) {
+  const primary = base.keys.find((k) => k.name === 'PRIMARY');
+  if (!primary || base.columns !== latest.columns || base.sequence !== latest.sequence) conflict();
+  const positions = primary.columns.map((n) => indexOf(base.columns, n));
+  const id = (row: Row) => key(positions.map((i) => row[i]));
+  const live = new Map(latest.rows.map((r) => [id(r), r]));
+  const writes = new Map(staged.rows.map((r) => [id(r), r]));
+  for (const before of base.rows) {
+    const k = id(before);
+    const after = writes.get(k);
+    writes.delete(k);
+    if (before === after) continue;
+    if (live.get(k) !== before) conflict();
+    if (after) live.set(k, after);
+    else live.delete(k);
+  }
+  for (const [k, added] of writes) {
+    if (live.has(k)) conflict();
+    live.set(k, added);
+  }
+  const merged = { ...latest, rows: [...live.values()] };
+  try {
+    // Two otherwise disjoint changes may introduce the same secondary key.
+    checkRows(ctx, merged, db);
+  } catch (error) {
+    if (error instanceof MySqlError) conflict();
+    throw error;
+  }
+  return merged;
+}
 type Transaction = { base: Catalog; current: Catalog; points: Map<string, Catalog> };
 const ddlKinds = new Set(['createDatabase', 'dropDatabase', 'create', 'drop', 'truncate', 'alter']);
 export class Engine {
@@ -96,15 +135,15 @@ export class Engine {
   commit(base: Catalog, current: Catalog, ctx: Context) {
     if (current === base) return;
     if (base !== this.state) {
-      // A concurrent commit to a different table can be merged without losing writes.
+      // Build the complete candidate snapshot before publishing any of its writes.
       const merged = clone(this.state);
       for (const [db, tables] of current)
         for (const [name, t] of tables) {
           const previous = base.get(db)?.get(name);
           if (previous === t) continue;
-          if (!merged.has(db) || merged.get(db)!.get(name) !== previous)
-            fail('ER_LOCK_DEADLOCK', 'Concurrent table change. Retry the transaction.');
-          merged.get(db)!.set(name, t);
+          const latest = merged.get(db)?.get(name);
+          if (!previous || !latest) conflict();
+          merged.get(db)!.set(name, latest === previous ? t : mergeRows(previous, t, latest, ctx, db));
         }
       try {
         foreignCheck({ ...ctx, catalog: merged });

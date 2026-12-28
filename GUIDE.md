@@ -23,7 +23,8 @@ database named `shop`. On subsequent opens, the option selects an existing datab
 
 Use distinct column names for object rows. Both `query()` and prepared `query()` report
 `ER_DUP_FIELDNAME` for repeated names. Use `AS` to name each value or `queryArray()`
-to keep every column in order.
+to keep every column in order. When two different columns share a name, qualify
+the reference in `HAVING` or `ORDER BY`, for example `ORDER BY orders.id`.
 
 Embedded statements run synchronously. Opening, closing, listening, and transaction callbacks
 return promises. A prepared statement lives as long as its session.
@@ -46,11 +47,15 @@ await db.transaction(async (tx) => {
 Use the callback session for every statement in the transaction. Run schema changes separately.
 For manual control, use `BEGIN`, `SAVEPOINT`, `ROLLBACK TO`, `RELEASE SAVEPOINT`, `COMMIT`,
 and `ROLLBACK` through one session. DDL implicitly commits the current manual transaction.
-Auto-increment allocation can leave gaps after rollback.
+Auto-increment values stay reserved after rollback. A normal `close()` saves outstanding
+reservations with the committed rows so the next session continues at the same counter.
+After an abrupt exit, the last completed disk snapshot supplies the counters.
 
-Readers keep a snapshot. Concurrent transactions that write different tables can merge.
-When two writers change the same table, the later commit raises `ER_LOCK_DEADLOCK`
-(1213, SQLSTATE 40001). Retry the whole transaction with a fresh snapshot.
+Readers keep a snapshot. Concurrent writers can merge changes to separate tables or distinct
+primary keys in the same table. At commit the engine checks row versions, unique keys and
+foreign keys. Overlapping writes, conflicting keys, concurrent schema changes and concurrent
+writes to a table without a primary key raise `ER_LOCK_DEADLOCK` (1213, SQLSTATE 40001).
+Retry the transaction with a fresh snapshot.
 
 ## Connect with the MySQL CLI
 
@@ -92,13 +97,25 @@ the listener, or `await db.close()` to close everything.
 
 | Area | Implemented examples |
 | --- | --- |
-| Schema | Databases, tables, `CREATE TABLE LIKE`, column additions and renames, primary and unique keys, secondary indexes, foreign keys, checks, defaults, auto-increment |
+| Schema | Databases, tables, `CREATE TABLE LIKE`, column additions, renames and `MODIFY COLUMN` conversions, `SERIAL`, primary and unique keys, secondary indexes, foreign keys, checks, defaults, auto-increment |
 | Writes | Multi-row `INSERT`, `INSERT SELECT`, duplicate-key updates, duplicate skipping with `INSERT IGNORE`, `REPLACE`, ordered and limited updates and deletes |
 | Reads | Joins, correlated subqueries, derived tables, nonrecursive CTEs, grouping, aggregates, `HAVING`, unions, sorting, limits and offsets |
 | Analytics | Ranking, `LAG`, `LEAD`, first and last values, running and partition aggregates, peer groups and unbounded-preceding row frames |
 | Expressions | Three-valued logic, `CASE`, exact decimals, string and date functions, simple JSON paths, byte literals and session variables |
 | Discovery | `SHOW TABLES`, `SHOW CREATE TABLE`, `DESCRIBE`, `SHOW INDEX`, `EXPLAIN`, and selected `information_schema` tables |
 | Clients | Text and binary prepared queries, connection reset, selected databases, multi-statement negotiation, MySQL error codes and SQLSTATE |
+
+`HAVING` filters groups before the window functions run. For example, this report
+ranks only customers whose purchases total at least 500 cents.
+
+```sql
+SELECT customer_id, SUM(cents) AS spent,
+       RANK() OVER (ORDER BY SUM(cents) DESC) AS spending_rank
+FROM orders
+GROUP BY customer_id
+HAVING spent >= 500
+ORDER BY spending_rank, customer_id;
+```
 
 The engine targets the MySQL 8 operations above. Text comparisons use case folding and accent removal. The protocol version identifies the compatibility target. For InnoDB files, row-level locking, server grants, stored routines, triggers, replication or exact MySQL collation and SQL mode behavior, use MySQL Server.
 
@@ -149,3 +166,18 @@ conflict. It also covers savepoints and rollback on exceptions.
 npm run build
 node --test test/transactions.test.mjs
 ```
+
+## Compare a Drizzle migration with MySQL 8
+
+The optional [Drizzle scenario](tools/drizzle.mjs) uses mysql2 to run two migrations twice,
+checks the journal, then compares a rolled-back transfer and a successful commit.
+Use a local reference account that can create and drop a temporary database.
+
+```sh
+npm install --no-save --package-lock=false 'drizzle-orm@>=0.30'
+MYSQL_REFERENCE_SOCKET=/path/to/mysql.sock npm run test:drizzle
+```
+
+For a column change, supply the complete definition, including the desired default and
+nullability. `ALTER TABLE accounts MODIFY COLUMN balance BIGINT NOT NULL DEFAULT 0`
+converts the existing rows and validates keys before publishing the table.

@@ -12,6 +12,7 @@ import {
   type Scalar,
   type Select,
   type ResultSet,
+  type Value,
 } from './model.js';
 import type { MySqlResultColumnDefinition } from 'mysql-protocol';
 import { MySqlColumnType as T } from 'mysql-protocol';
@@ -22,6 +23,7 @@ export type Scope = {
   group?: Row[];
   windows?: Map<Expr, Scalar>;
   aliases?: Map<string, Scalar>;
+  fallback?: (name: string) => ((scope: Scope) => Scalar) | undefined;
   inserted?: Row;
   outer?: Scope;
   select?: (stmt: Select, outer: Scope) => ResultSet;
@@ -107,6 +109,9 @@ export function like(value: string, pattern: string) {
 }
 // A USING column remains available through its table qualifier.
 export const qualifiedOnly = new WeakSet<MySqlResultColumnDefinition>();
+export function typedValue(field: MySqlResultColumnDefinition, value: Value): Scalar {
+  return value !== null && field.type === T.NewDecimal ? new Exact(text(value)) : value;
+}
 export function resolve(fields: Scope['fields'], name: string, table?: string) {
   let pos = -1;
   for (const [i, f] of fields.entries())
@@ -121,6 +126,17 @@ export function resolve(fields: Scope['fields'], name: string, table?: string) {
   return pos;
 }
 const aggregates = new Set(['count', 'sum', 'avg', 'min', 'max', 'group_concat', 'json_arrayagg']);
+// Resolve names before filtering. Evaluating a function to check its existence can
+// change session state, and filtered rows never reach the evaluator.
+const functions = new Set(
+  `values default exists coalesce ifnull if in and or xor not like mod div between nullif
+   version database schema connection_id user current_user last_insert_id row_count
+   current_timestamp now utc_timestamp current_date curdate current_time curtime uuid
+   concat_ws json_array json_object json_extract json_unquote json_valid
+   abs round floor ceil ceiling greatest least concat lower lcase upper ucase trim
+   length octet_length char_length character_length substring substr repeat replace
+   hex unhex date year month day`.split(/\s+/),
+);
 export function children(e: Expr): Expr[] {
   return e.kind === 'window'
     ? [...e.partition, ...e.order.map((o) => o.expr), ...e.fn.args]
@@ -134,18 +150,31 @@ export function children(e: Expr): Expr[] {
           ]
         : [];
 }
-export function aggregate(e: Expr): boolean {
-  return (e.kind === 'call' && aggregates.has(e.name)) || children(e).some(aggregate);
+export function aggregateCall(e: Expr): boolean {
+  return e.kind === 'call' && aggregates.has(e.name);
 }
-export function validate(e: Expr, scope: Scope, aliases: string[] = []) {
+export function aggregate(e: Expr): boolean {
+  return aggregateCall(e) || children(e).some(aggregate);
+}
+export function validate(e: Expr, scope: Scope, alias?: (name: string, table?: string) => boolean) {
   if (e.kind === 'field' && e.name !== '*' && !e.name.startsWith('@')) {
-    if (!e.table && aliases.includes(lower(e.name))) return;
+    if (alias?.(lower(e.name), e.table)) return;
     if (resolve(scope.fields, e.name, e.table) < 0) {
+      if (!e.table && scope.fallback?.(lower(e.name))) return;
       if (scope.outer) return validate(e, scope.outer);
       fail('ER_BAD_FIELD_ERROR', "Unknown column '" + e.name + "'");
     }
   }
-  for (const child of children(e)) validate(child, scope, aliases);
+  if (
+    e.kind === 'call' &&
+    !aggregates.has(e.name) &&
+    !functions.has(e.name) &&
+    /^[\p{L}\p{N}_$]+$/u.test(e.name)
+  )
+    fail('ER_SP_DOES_NOT_EXIST', 'Unknown function ' + e.name);
+  // Aggregate arguments and window definitions use input columns.
+  const input = aggregateCall(e) || e.kind === 'window';
+  for (const child of children(e)) validate(child, scope, input ? undefined : alias);
 }
 export function scaleOf(e: Expr, fields: Scope['fields']): number | undefined {
   if (e.kind === 'decimal') return Math.min(30, e.text.split('.')[1].length);
@@ -268,11 +297,12 @@ export function evaluate(ctx: Context, e: Expr, scope: Scope = empty): Scalar {
       if (!e.table && scope.aliases?.has(name)) return scope.aliases.get(name)!;
       const i = resolve(scope.fields, e.name, e.table);
       if (i < 0) {
+        const fallback = !e.table && scope.fallback?.(name);
+        if (fallback) return fallback(scope);
         if (scope.outer) return evaluate(ctx, e, scope.outer);
         return fail('ER_BAD_FIELD_ERROR', "Unknown column '" + e.name + "'");
       }
-      const v = scope.row[i] ?? null;
-      return v !== null && scope.fields[i].type === T.NewDecimal ? new Exact(text(v)) : v;
+      return typedValue(scope.fields[i], scope.row[i] ?? null);
     }
     case 'case': {
       const operand = e.operand ? ev(e.operand) : undefined;

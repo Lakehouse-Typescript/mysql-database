@@ -138,6 +138,7 @@ const reserved = new Set(
 const aliases = new Map(
   Object.entries({
     integer: 'int',
+    serial: 'bigint',
     bool: 'tinyint',
     boolean: 'tinyint',
     numeric: 'decimal',
@@ -508,6 +509,11 @@ class Parser {
       type = aliases.get(raw) ?? raw;
     if (!types.has(type)) unsupported('data type ' + type);
     const column: Column = { name, type, nullable: true, auto: false, unsigned: false };
+    if (raw === 'serial') {
+      column.auto = column.unsigned = true;
+      column.nullable = false;
+      keys.push({ name, columns: [name], unique: true });
+    }
     if (type === 'enum')
       column.values = this.parens(() =>
         this.list(() => {
@@ -650,6 +656,11 @@ class Parser {
     return { kind: 'create', optional, name, schema, next: this.options() };
   }
   alter(): Alter {
+    if (this.eat('modify')) {
+      this.eat('column');
+      const keys: Key[] = [];
+      return { kind: 'modify', column: this.column(keys), keys };
+    }
     if (this.eat('add')) {
       if (['key', 'index', 'primary', 'unique'].includes(this.key))
         return { kind: 'addIndex', key: this.keyDef() };

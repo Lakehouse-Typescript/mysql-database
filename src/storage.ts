@@ -13,7 +13,7 @@ import {
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
-import type { Catalog } from './model.js';
+import type { Catalog, Table } from './model.js';
 
 const magic = Buffer.from('MYSQLTS\x01');
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest();
@@ -46,9 +46,31 @@ export async function storage(path: string): Promise<Storage> {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const dir = realpathSync(path),
     file = join(dir, 'catalog.bin');
-  const close = await lease(dir);
-  return {
-    close,
+  const release = await lease(dir);
+  // Transactions share sequence counters with the committed snapshot. A
+  // rollback can advance a counter while leaving every committed row intact.
+  let committed: Catalog | undefined;
+  const counters = new Map<Table['sequence'], bigint>();
+  function remember(state: Catalog) {
+    committed = state;
+    counters.clear();
+    for (const tables of state.values())
+      for (const { sequence } of tables.values()) counters.set(sequence, sequence.next);
+  }
+  const disk: Storage = {
+    async close() {
+      try {
+        if (committed) {
+          for (const [sequence, saved] of counters) {
+            if (sequence.next === saved) continue;
+            disk.write(committed);
+            break;
+          }
+        }
+      } finally {
+        await release();
+      }
+    },
     read() {
       let bytes: Buffer;
       try {
@@ -65,9 +87,13 @@ export async function storage(path: string): Promise<Storage> {
         throw new Error('Invalid catalog version or checksum in ' + file);
       const state = deserialize(payload);
       if (!(state instanceof Map)) throw new Error('Invalid catalog in ' + file);
+      remember(state);
       return state;
     },
     write(state) {
+      // A failed commit can leave the on-disk outcome uncertain. Never
+      // overwrite it with the older snapshot during shutdown.
+      committed = undefined;
       const tmp = join(dir, '.catalog-' + randomUUID() + '.tmp');
       const payload = serialize(state);
       const fd = openSync(tmp, 'wx', 0o600);
@@ -91,6 +117,8 @@ export async function storage(path: string): Promise<Storage> {
           closeSync(directory);
         }
       }
+      remember(state);
     },
   };
+  return disk;
 }

@@ -1,6 +1,9 @@
-import { MySqlColumnType as T, type MySqlResultColumnDefinition as Field } from 'mysql-protocol';
 import {
-  Exact,
+  MySqlColumnType as T,
+  MySqlError,
+  type MySqlResultColumnDefinition as Field,
+} from 'mysql-protocol';
+import {
   fail,
   lower,
   output,
@@ -18,6 +21,7 @@ import {
 } from './model.js';
 import {
   aggregate,
+  children,
   compare,
   evaluate,
   key,
@@ -25,6 +29,7 @@ import {
   resolve,
   scaleOf,
   truth,
+  typedValue,
   validate,
   type Scope,
 } from './expressions.js';
@@ -177,6 +182,33 @@ function position(e: Expr, n: number) {
   return e.value - 1;
 }
 type Item = { expr: Expr; column: { -readonly [P in keyof Field]: Field[P] }; index?: number };
+
+function hasWindow(e: Expr): boolean {
+  return e.kind === 'window' || children(e).some(hasWindow);
+}
+
+// Bind only referenced labels. Array results may repeat a label, and projecting
+// the same source column twice still leaves an unambiguous reference.
+function projectedIndex(name: string, items: Item[], names: string[], fields: Field[]) {
+  let match = -1;
+  let original = -1;
+  let ambiguous = false;
+  for (const [i, { index }] of items.entries()) {
+    if (names[i] === name) {
+      if (index === undefined) return i;
+      if (match >= 0 && items[match].index !== index)
+        fail('ER_NON_UNIQ_ERROR', "Column '" + name + "' is ambiguous");
+      match = i;
+    } else if (index !== undefined && lower(fields[index].name) === name) {
+      if (original >= 0 && items[original].index !== index) ambiguous = true;
+      original = i;
+    }
+  }
+  if (match >= 0) return match;
+  if (ambiguous) fail('ER_NON_UNIQ_ERROR', "Column '" + name + "' is ambiguous");
+  return original;
+}
+
 export function select(
   ctx: Context,
   s: Select,
@@ -235,7 +267,7 @@ export function select(
   let fields: Field[] = [],
     rows: Row[] = describe ? [] : [[]];
   const aliases = new Set<string>();
-  const hidden = new Set<number>();
+  let wildcard: number[] = [];
   for (const src of s.sources) {
     if (aliases.has(lower(src.alias))) fail('ER_NONUNIQ_TABLE', 'Duplicate table alias ' + src.alias);
     aliases.add(lower(src.alias));
@@ -254,42 +286,65 @@ export function select(
       const i = resolve(fields, n),
         j = resolve(right, n);
       if (i < 0 || j < 0) fail('ER_BAD_FIELD_ERROR', 'Unknown USING column ' + n);
-      hidden.add(fields.length + j);
-      qualifiedOnly.add(right[j]);
       return [i, j];
     });
     const joined = [...fields, ...right];
+    const incoming = right.map((_, j) => fields.length + j);
+    if (pairs.length) {
+      // The preserved side supplies the shared columns. Keep both original values
+      // available to qualified references, including NULLs in unmatched rows.
+      const reversed = src.join === 'right';
+      const common = new Set<number>();
+      for (const [i, j] of pairs) {
+        common.add(reversed ? fields.length + j : i);
+        qualifiedOnly.add(reversed ? fields[i] : right[j]);
+      }
+      const visible = reversed ? incoming.concat(wildcard) : wildcard.concat(incoming);
+      wildcard = visible
+        .filter((i) => common.has(i))
+        .concat(visible.filter((i) => !common.has(i) && !qualifiedOnly.has(joined[i])));
+    } else wildcard = wildcard.concat(incoming);
     const scope: Scope = { fields: joined, row: [], outer, select: sub };
     if (src.on) validate(src.on, scope);
     if (!describe) {
       if (!fields.length && rows.length === 1 && rows[0].length === 0 && !src.on && !pairs.length)
         rows = r.rows;
       else {
-        const matches = new Set<number>(),
-          out: Row[] = [];
-        const candidates = hashJoin(fields, right, r.rows, src.on, pairs);
-        for (const a of rows) {
+        const out: Row[] = [];
+        const reversed = src.join === 'right';
+        const preserved = reversed ? r.rows : rows;
+        const other = reversed ? rows : r.rows;
+        const candidates = reversed
+          ? hashJoin(
+              right,
+              fields,
+              other,
+              src.on,
+              pairs.map(([i, j]) => [j, i]),
+            )
+          : hashJoin(fields, right, other, src.on, pairs);
+        for (const base of preserved) {
           let matched = false;
-          for (const j of candidates ? candidates(a) : r.rows.keys()) {
-            const b = r.rows[j];
-            if (!pairs.every(([i, k]) => a[i] !== null && b[k] !== null && !compare(a[i], b[k])))
+          for (const j of candidates ? candidates(base) : other.keys()) {
+            const a = reversed ? other[j] : base;
+            const b = reversed ? base : other[j];
+            if (
+              !pairs.every(
+                ([i, k]) =>
+                  a[i] !== null &&
+                  b[k] !== null &&
+                  !compare(typedValue(fields[i], a[i]), typedValue(right[k], b[k])),
+              )
+            )
               continue;
             const row = a.concat(b);
             if (src.on && !truth(evaluate(ctx, src.on, { ...scope, row }))) continue;
             out.push(row);
             matched = true;
-            if (src.join === 'right') matches.add(j);
           }
-          if (!matched && src.join === 'left') out.push(a.concat(Array(right.length).fill(null)));
+          if (!matched && src.join === 'left') out.push(base.concat(Array(right.length).fill(null)));
+          if (!matched && reversed) out.push(Array(fields.length).fill(null).concat(base));
         }
-        if (src.join === 'right')
-          r.rows.forEach((b, j) => {
-            if (!matches.has(j)) {
-              const row = Array(fields.length).fill(null).concat(b);
-              for (const [i, k] of pairs) row[i] = b[k];
-              out.push(row);
-            }
-          });
         rows = out;
       }
     }
@@ -301,10 +356,11 @@ export function select(
     const e = p.expr;
     if (e.kind === 'field' && e.name === '*') {
       const before = items.length;
-      fields.forEach((f, index) => {
-        if (e.table ? lower(f.table ?? '') === lower(e.table) : !hidden.has(index))
+      for (const index of e.table ? fields.keys() : wildcard) {
+        const f = fields[index];
+        if (!e.table || lower(f.table ?? '') === lower(e.table))
           items.push({ expr: e, column: { ...f }, index });
-      });
+      }
       if (items.length === before) fail('ER_BAD_FIELD_ERROR', 'Unknown table for *');
       continue;
     }
@@ -318,57 +374,143 @@ export function select(
   }
   const names = items.map((i) => lower(i.column.name));
   if (s.where) validate(s.where, scope);
-  for (const e of [...s.group, ...s.order.map((o) => o.expr), ...(s.having ? [s.having] : [])])
-    validate(e, scope, names);
+  const lookup = (name: string) => projectedIndex(name, items, names, fields);
+  const orderColumns = new Map<string, number>();
+  for (const o of s.order) {
+    position(o.expr, items.length);
+    validate(o.expr, scope, (name, table) => {
+      if (table) return false;
+      const i = lookup(name);
+      if (i < 0) return false;
+      orderColumns.set(name, i);
+      return true;
+    });
+  }
+  const groupColumns = new Set<number>();
+  const keys = s.group.map((e) => {
+    validate(e, scope, (name, table) => !table && lookup(name) >= 0);
+    let i = position(e, items.length);
+    if (i < 0 && e.kind === 'field') {
+      const index = resolve(fields, e.name, e.table);
+      if (index >= 0) groupColumns.add(index);
+      else if (!e.table) i = lookup(lower(e.name));
+    }
+    const index = items[i]?.index;
+    if (index !== undefined) groupColumns.add(index);
+    return i < 0 ? { expr: e, index: undefined } : items[i];
+  });
+  const early = new Map<string, number>();
+  // In an aggregate argument, input columns take precedence over aliases.
+  const inputAlias: Scope['fallback'] = (name) => {
+    const i = lookup(name);
+    if (i < 0) return;
+    return (row) => evaluate(ctx, items[i].expr, { ...row, fallback: undefined });
+  };
+  if (s.having) {
+    if (hasWindow(s.having))
+      throw new MySqlError('Window function in HAVING', { errno: 3593, sqlState: 'HY000' });
+    validate(s.having, { ...scope, fallback: inputAlias }, (name, table) => {
+      const i = table ? -1 : lookup(name);
+      if (i < 0 || groupColumns.size) {
+        const index = resolve(fields, name, table);
+        if (groupColumns.has(index)) return false;
+        if (i < 0) {
+          if (index >= 0 && !items.some((item) => item.index === index))
+            fail('ER_BAD_FIELD_ERROR', "Unknown column '" + name + "' in HAVING");
+          return false;
+        }
+      }
+      if (hasWindow(items[i].expr))
+        throw new MySqlError('Window function alias ' + name + ' in HAVING', {
+          errno: 3594,
+          sqlState: 'HY000',
+        });
+      early.set(name, i);
+      return true;
+    });
+  }
   if (s.where) rows = rows.filter((row) => truth(evaluate(ctx, s.where!, { ...scope, row })));
   const grouped =
     s.group.length > 0 ||
     items.some((p) => aggregate(p.expr)) ||
     !!(s.having && aggregate(s.having)) ||
     s.order.some((o) => aggregate(o.expr));
-  const scopes: Scope[] = [];
+  const project = ({ expr, index, column }: Item, frame: Scope) => {
+    const v = index === undefined ? evaluate(ctx, expr, frame) : (frame.row[index] ?? null);
+    if (Decimal.isDecimal(v)) {
+      column.type = T.NewDecimal;
+      column.decimals = scaleOf(expr, fields) ?? v.dp();
+      return v.toFixed(column.decimals);
+    }
+    return output(v);
+  };
+  const typed = (i: number, value: Value) => typedValue(items[i].column, value);
+  const scopes: (Scope & { partial?: Row })[] = [];
+  function include(frame: Scope) {
+    if (describe) return;
+    if (!s.having) {
+      scopes.push(frame);
+      return;
+    }
+    const partial: Row = [];
+    function projected(i: number) {
+      if (partial[i] === undefined) partial[i] = project(items[i], frame);
+      return typed(i, partial[i]);
+    }
+    const aliases = new Map<string, Scalar>();
+    for (const [name, i] of early) aliases.set(name, projected(i));
+    // Correlated subqueries look in the outer input first, then the SELECT list.
+    // Bind lazily so unused expressions never run for a discarded group.
+    const correlated: Scope['fallback'] = (name) => {
+      const i = lookup(name);
+      if (i < 0) return;
+      if (aggregate(items[i].expr))
+        throw new MySqlError('Reference to group function ' + name, { errno: 1247, sqlState: '42S22' });
+      if (hasWindow(items[i].expr))
+        throw new MySqlError('Window function alias ' + name + ' in HAVING', {
+          errno: 3594,
+          sqlState: 'HY000',
+        });
+      return () => projected(i);
+    };
+    const having: Scope = {
+      ...frame,
+      aliases,
+      fallback: inputAlias,
+      select: (stmt, parent) => sub(stmt, { ...parent, aliases: undefined, fallback: correlated }),
+    };
+    if (truth(evaluate(ctx, s.having, having))) scopes.push({ ...frame, partial });
+  }
   if (grouped) {
     const groups = new Map<string, Row[]>();
     if (!s.group.length) groups.set('', rows);
-    else
+    else {
       for (const row of rows) {
-        const values = s.group.map((e) => {
-          let i = position(e, items.length);
-          if (i < 0 && e.kind === 'field' && !e.table && resolve(fields, e.name) < 0)
-            i = names.indexOf(lower(e.name));
-          return evaluate(ctx, i < 0 ? e : items[i].expr, { ...scope, row });
-        });
+        const values = keys.map(({ expr, index }) =>
+          index === undefined
+            ? evaluate(ctx, expr, { ...scope, row })
+            : typedValue(fields[index], row[index]),
+        );
         const k = key(values);
         const g = groups.get(k);
         if (g) g.push(row);
         else groups.set(k, [row]);
       }
-    for (const group of groups.values()) scopes.push({ ...scope, row: group[0] ?? [], group });
-  } else for (const row of rows) scopes.push({ ...scope, row });
+    }
+    for (const group of groups.values()) include({ ...scope, row: group[0] ?? [], group });
+  } else for (const row of rows) include({ ...scope, row });
   if (!describe)
     computeWindows(ctx, scopes, [...items.map((i) => i.expr), ...s.order.map((o) => o.expr)]);
   const seen = new Set<string>();
   const projected: { scope: Scope; row: Row }[] = [];
   if (!describe)
     for (const frame of scopes) {
-      const row = items.map(({ expr, index, column }) => {
-        const v = index === undefined ? evaluate(ctx, expr, frame) : (frame.row[index] ?? null);
-        if (Decimal.isDecimal(v)) {
-          column.type = T.NewDecimal;
-          column.decimals = scaleOf(expr, fields) ?? v.dp();
-          return v.toFixed(column.decimals);
-        }
-
-        return output(v);
-      });
-      const aliases = new Map<string, Scalar>(
-        names.map((n, i) => [
-          n,
-          items[i].column.type === T.NewDecimal && row[i] !== null ? new Exact(String(row[i])) : row[i],
-        ]),
+      const row = items.map((item, i) =>
+        frame.partial?.[i] === undefined ? project(item, frame) : frame.partial[i],
       );
+      const aliases = new Map<string, Scalar>();
+      for (const [name, i] of orderColumns) aliases.set(name, typed(i, row[i]));
       const computed = { ...frame, aliases };
-      if (s.having && !truth(evaluate(ctx, s.having, computed))) continue;
       if (s.distinct) {
         const k = key(row);
         if (seen.has(k)) continue;
@@ -378,11 +520,7 @@ export function select(
     }
   const ordered = sortRows(projected, s, ({ row, scope }, e) => {
     const i = position(e, row.length);
-    return i < 0
-      ? evaluate(ctx, e, scope)
-      : items[i].column.type === T.NewDecimal && row[i] !== null
-        ? new Exact(String(row[i]))
-        : row[i];
+    return i < 0 ? evaluate(ctx, e, scope) : typed(i, row[i]);
   });
   const data = slice(ctx, s, ordered).map((r) => r.row);
   const columns = items.map(({ column }, i) => {

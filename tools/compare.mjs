@@ -110,6 +110,12 @@ try {
     'INSERT INTO ids(v) VALUES(3)',
     'INSERT INTO ids(v) VALUES(4)',
     'SELECT * FROM ids ORDER BY id',
+    'CREATE TABLE migration(id SERIAL PRIMARY KEY, balance INT NOT NULL)',
+    'INSERT INTO migration(balance) VALUES (10),(20)',
+    'ALTER TABLE migration MODIFY COLUMN balance BIGINT NOT NULL DEFAULT 0',
+    'UPDATE migration SET balance=5000000000 WHERE id=1',
+    'INSERT INTO migration(id) VALUES (DEFAULT)',
+    'SELECT * FROM migration ORDER BY id',
     'CREATE TABLE balances(id INT PRIMARY KEY, amount INT NOT NULL, label VARCHAR(60))',
   ])
     await compare(sql);

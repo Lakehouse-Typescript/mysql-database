@@ -69,7 +69,7 @@ export type Table = Schema & { name: string; rows: Row[]; sequence: { next: bigi
 export type Catalog = Map<string, Map<string, Table>>;
 export type Assignments = [string, Expr][];
 export type Alter =
-  | { kind: 'add'; column: Column; keys: Key[] }
+  | { kind: 'add' | 'modify'; column: Column; keys: Key[] }
   | { kind: 'drop'; column: string }
   | { kind: 'addIndex'; key: Key }
   | { kind: 'dropIndex'; name: string }

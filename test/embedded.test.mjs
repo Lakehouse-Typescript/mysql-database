@@ -266,6 +266,205 @@ test('USING coalesces keys, incoming row aliases and inline checks', async (t) =
   assert.deepEqual(db.queryArray('select * from a join b using(id)').rows, [[1, 5, 'a']]);
   assert.throws(() => db.query('update a set n=0'), { errno: 3819 });
 });
+test('RIGHT JOIN USING preserves qualified keys and exposes the shared key to later joins', async (t) => {
+  const db = await open(t);
+  db.exec(`CREATE TABLE a(label TEXT, id INT, tag VARCHAR(10));
+    CREATE TABLE b(note TEXT, tag VARCHAR(10), id INT);
+    CREATE TABLE c(id INT PRIMARY KEY, n INT);
+    INSERT INTO a VALUES ('first',1,'OLD'),('second',2,'other');
+    INSERT INTO b VALUES ('match','old',1),('extra','new',3);
+    INSERT INTO c VALUES (3,42)`);
+  const join = ' FROM a RIGHT JOIN b USING(id,tag)';
+  assert.deepEqual(
+    db.queryArray('SELECT id, a.id left_id, b.id right_id, tag, a.tag, b.tag' + join + ' ORDER BY id')
+      .rows,
+    [
+      [1, 1, 1, 'old', 'OLD', 'old'],
+      [3, null, 3, 'new', null, 'new'],
+    ],
+  );
+  assert.deepEqual(db.queryArray('SELECT b.id' + join + ' WHERE a.id IS NULL').rows, [[3]]);
+  assert.deepEqual(db.queryArray('SELECT id,n' + join + ' JOIN c USING(id)').rows, [[3, 42]]);
+  const all = db.queryArray('SELECT *' + join + ' ORDER BY id');
+  assert.deepEqual(
+    all.columns.map((f) => f.name),
+    ['tag', 'id', 'note', 'label'],
+  );
+  assert.deepEqual(all.rows, [
+    ['old', 1, 'match', 'first'],
+    ['new', 3, 'extra', null],
+  ]);
+  assert.deepEqual(db.queryArray('SELECT a.*, b.*' + join + ' WHERE a.id IS NULL').rows, [
+    [null, null, null, 'extra', 'new', 3],
+  ]);
+  assert.deepEqual(db.queryArray('SELECT * FROM a LEFT JOIN b USING(tag,id) ORDER BY id').rows, [
+    [1, 'OLD', 'first', 'match'],
+    [2, 'other', 'second', null],
+  ]);
+});
+
+test('duplicate labels resolve by source and report ambiguity before filtering', async (t) => {
+  const db = await open(t);
+  db.exec(`CREATE TABLE a(k INT PRIMARY KEY, x INT); INSERT INTO a VALUES(2,17),(3,23);
+    CREATE TABLE b(k INT PRIMARY KEY, y INT); INSERT INTO b VALUES(1,4),(3,8)`);
+  const join = ' FROM a RIGHT JOIN b USING(k)';
+  for (const sql of [
+    'SELECT a.k,b.k' + join + ' HAVING k=1',
+    'SELECT a.*,b.*' + join + ' ORDER BY k',
+    'SELECT a.k,b.k' + join + ' GROUP BY k',
+    'SELECT a.k AS lhs,b.k AS rhs' + join + ' HAVING k=1',
+    'SELECT k AS v,x AS V FROM a WHERE FALSE HAVING v=17',
+    'SELECT k AS v,x AS v FROM a HAVING SUM(v)=1',
+    'SELECT k AS v,x AS v FROM a WHERE FALSE ORDER BY v+1',
+  ])
+    assert.throws(() => db.queryArray(sql), { errno: 1052, sqlState: '23000' }, sql);
+  assert.deepEqual(db.queryArray('SELECT a.k,b.k' + join + ' HAVING b.k=1').rows, [[null, 1]]);
+  assert.throws(() => db.queryArray('SELECT *' + join + ' HAVING a.k IS NULL'), { errno: 1054 });
+  assert.deepEqual(db.queryArray('SELECT a.k,b.k' + join + ' ORDER BY 1').rows, [
+    [null, 1],
+    [3, 3],
+  ]);
+  assert.deepEqual(db.queryArray('SELECT k AS v,a.k AS v FROM a HAVING v=3').rows, [[3, 3]]);
+  assert.deepEqual(db.queryArray('SELECT x AS v,k+1 AS v FROM a HAVING v=3').rows, [[17, 3]]);
+  assert.deepEqual(db.queryArray('SELECT x AS k FROM a GROUP BY a.k HAVING k>10').rows, []);
+  assert.deepEqual(db.queryArray('SELECT x AS k FROM a HAVING k>10 ORDER BY k').rows, [[17], [23]]);
+});
+
+test('HAVING resolves projected names, aggregate inputs and correlated references separately', async (t) => {
+  const db = await open(t);
+  db.exec('CREATE TABLE a(k INT PRIMARY KEY, x INT); INSERT INTO a VALUES(2,17),(3,23)');
+  assert.deepEqual(db.queryArray('SELECT x+1 AS z FROM a HAVING (SELECT z)>20').rows, [[24]]);
+  assert.deepEqual(db.queryArray('SELECT x AS foo FROM a HAVING EXISTS(SELECT 1 WHERE foo>20)').rows, [
+    [23],
+  ]);
+  assert.deepEqual(
+    db.queryArray('SELECT x AS k FROM a HAVING k>10 AND EXISTS(SELECT 1 WHERE k>2)').rows,
+    [[23]],
+  );
+  assert.deepEqual(db.queryArray('SELECT COUNT(*) FROM a GROUP BY k HAVING k>2').rows, [[1]]);
+  assert.deepEqual(db.queryArray('SELECT k+1 AS n FROM a GROUP BY k HAVING SUM(n)>3').rows, [[4]]);
+  assert.deepEqual(db.queryArray('SELECT x AS k FROM a GROUP BY x HAVING SUM(k)>2').rows, [[23]]);
+  assert.throws(() => db.queryArray('SELECT x AS foo FROM a HAVING k=2'), { errno: 1054 });
+  assert.throws(() => db.queryArray('SELECT x AS foo FROM a WHERE EXISTS(SELECT 1 WHERE foo>1)'), {
+    errno: 1054,
+  });
+  assert.throws(() => db.queryArray('SELECT SUM(k) total FROM a HAVING (SELECT total)=5'), {
+    errno: 1247,
+    sqlState: '42S22',
+  });
+});
+
+test('function names resolve before filtering without evaluating discarded expressions', async (t) => {
+  const db = await open(t);
+  db.exec('CREATE TABLE a(x INT); INSERT INTO a VALUES (1)');
+  for (const sql of [
+    'SELECT nosuchfn(x) FROM a HAVING FALSE',
+    'SELECT nosuchfn(x) FROM a WHERE FALSE',
+    'SELECT CASE WHEN FALSE THEN nosuchfn(x) END FROM a',
+    'SELECT nosuchfn(NULL)',
+  ])
+    assert.throws(() => db.queryArray(sql), { errno: 1305, sqlState: '42000' }, sql);
+  assert.deepEqual(db.queryArray('SELECT LAST_INSERT_ID(8) FROM a HAVING FALSE').rows, []);
+  assert.deepEqual(db.queryArray('SELECT LAST_INSERT_ID()').rows, [[0]]);
+});
+
+test('USING compares decimal values across scales and keeps each projected scale', async (t) => {
+  const db = await open(t);
+  db.exec(`CREATE TABLE lhs(k DECIMAL(6,2) PRIMARY KEY); CREATE TABLE rhs(k DECIMAL(6,3) PRIMARY KEY);
+    INSERT INTO lhs VALUES (3.00); INSERT INTO rhs VALUES (3.000),(5.000)`);
+  assert.deepEqual(
+    db.queryArray('SELECT k,lhs.k lkey,rhs.k rkey FROM lhs RIGHT JOIN rhs USING(k) ORDER BY k').rows,
+    [
+      ['3.000', '3.00', '3.000'],
+      ['5.000', null, '5.000'],
+    ],
+  );
+});
+
+test('GROUP BY positions follow expanded wildcard columns even in outer joins', async (t) => {
+  const db = await open(t);
+  db.exec(`CREATE TABLE orders(id INT PRIMARY KEY, amount INT);
+    CREATE TABLE notes(id INT PRIMARY KEY, description TEXT);
+    INSERT INTO orders VALUES(1,5),(2,5),(3,7);
+    INSERT INTO notes VALUES(1,'old'),(4,'new')`);
+  assert.deepEqual(db.queryArray('SELECT *, COUNT(*) FROM orders GROUP BY 1 ORDER BY 1').rows, [
+    [1, 5, 1],
+    [2, 5, 1],
+    [3, 7, 1],
+  ]);
+  assert.deepEqual(
+    db.queryArray(
+      'SELECT o.*, COUNT(n.id) FROM orders o LEFT JOIN notes n USING(id) GROUP BY 1 ORDER BY 1',
+    ).rows,
+    [
+      [1, 5, 1],
+      [2, 5, 0],
+      [3, 7, 0],
+    ],
+  );
+  assert.deepEqual(
+    db.queryArray('SELECT *, COUNT(*) FROM orders RIGHT JOIN notes USING(id) GROUP BY 1 ORDER BY 1')
+      .rows,
+    [
+      [1, 'old', 5, 1],
+      [4, 'new', null, 1],
+    ],
+  );
+  assert.throws(() => db.query('SELECT * FROM orders WHERE FALSE GROUP BY 3'), { errno: 1054 });
+});
+
+test('HAVING filters groups and rows before ranking, totals, navigation and window ordering', async (t) => {
+  const db = await open(t);
+  db.exec(`CREATE TABLE sales(id INT PRIMARY KEY, region INT, amount DECIMAL(8,2));
+    INSERT INTO sales VALUES(1,1,1),(2,2,2),(3,2,3),(4,3,7),(5,4,NULL)`);
+  const report = db.prepare(`SELECT region, SUM(amount) AS revenue,
+      ROW_NUMBER() OVER (ORDER BY SUM(amount)) AS rn, SUM(SUM(amount)) OVER () AS total
+    FROM sales GROUP BY region HAVING revenue>=? ORDER BY region`);
+  assert.deepEqual(report.queryArray([5]).rows, [
+    [2, '5.00', 1, '12.00'],
+    [3, '7.00', 2, '12.00'],
+  ]);
+  assert.deepEqual(report.queryArray([7]).rows, [[3, '7.00', 1, '7.00']]);
+  assert.deepEqual(report.queryArray([8]).rows, []);
+  assert.deepEqual(
+    db.queryArray(`SELECT region, LAG(SUM(amount)) OVER (ORDER BY region)
+      FROM sales GROUP BY region HAVING SUM(amount)>1 ORDER BY region`).rows,
+    [
+      [2, null],
+      [3, '5.00'],
+    ],
+  );
+  assert.deepEqual(
+    db.queryArray(`SELECT region, SUM(amount) AS revenue FROM sales GROUP BY region
+      HAVING revenue>1 ORDER BY ROW_NUMBER() OVER (ORDER BY SUM(amount) DESC)`).rows,
+    [
+      [3, '7.00'],
+      [2, '5.00'],
+    ],
+  );
+  assert.deepEqual(
+    db.queryArray('SELECT amount AS v, COUNT(*) OVER () FROM sales HAVING v>=3 ORDER BY v').rows,
+    [
+      ['3.00', 2],
+      ['7.00', 2],
+    ],
+  );
+  assert.deepEqual(
+    db.queryArray('SELECT region, SUM(amount) AS total FROM sales GROUP BY region HAVING total IS NULL')
+      .rows,
+    [[4, null]],
+  );
+  assert.throws(
+    () => db.query('SELECT id FROM sales WHERE FALSE HAVING ROW_NUMBER() OVER (ORDER BY id)>1'),
+    { errno: 3593, sqlState: 'HY000' },
+  );
+  assert.throws(
+    () =>
+      db.query('SELECT id, ROW_NUMBER() OVER (ORDER BY id)+2 AS x FROM sales WHERE FALSE HAVING x>5'),
+    { errno: 3594, sqlState: 'HY000' },
+  );
+});
+
 test('windows respect partitions, peer groups, explicit row frames and navigation', async (t) => {
   const db = await open(t);
   db.exec(

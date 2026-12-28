@@ -227,6 +227,10 @@ export function schemaCheck(ctx: Context, t: Table, db: string) {
       sqlState: '42000',
     });
   for (const c of t.columns) if (c.default) defaultFor(ctx, c);
+  checkForeignColumns(ctx, t, db);
+  for (const check of t.checks) validate(check, { fields: metadata(t, db), row: [] });
+}
+function checkForeignColumns(ctx: Context, t: Table, db: string) {
   for (const fk of t.foreign) {
     const parent = database(ctx.catalog, fk.target.database ?? db).get(fk.target.table);
     if (
@@ -248,7 +252,6 @@ export function schemaCheck(ctx: Context, t: Table, db: string) {
         fail('ER_CANNOT_ADD_FOREIGN', 'Incompatible foreign key ' + fk.name);
     }
   }
-  for (const check of t.checks) validate(check, { fields: metadata(t, db), row: [] });
 }
 // Move a disposable cache to the new table version. A reader of an older
 // snapshot can always rebuild it from that snapshot's immutable rows.
@@ -341,6 +344,7 @@ function renameExpr(e: Expr, from: string, to: string) {
   for (const child of children(e)) renameExpr(child, from, to);
 }
 export function ddl(ctx: Context, s: Statement) {
+  let affected = 0;
   switch (s.kind) {
     case 'createDatabase':
       if (ctx.catalog.has(s.database)) {
@@ -399,6 +403,30 @@ export function ddl(ctx: Context, s: Statement) {
       tables.set(t.name, t);
       for (const a of s.actions)
         switch (a.kind) {
+          case 'modify': {
+            const i = indexOf(t.columns, a.column.name);
+            const column = structuredClone(a.column);
+            const prior = t.columns[i];
+            // MySQL reports copied rows for type conversions. A wider VARCHAR
+            // can keep its existing length prefix when both widths fit.
+            const widening =
+              prior.type === column.type &&
+              ['varchar', 'varbinary'].includes(column.type) &&
+              column.size! >= prior.size! &&
+              prior.size! * (prior.type === 'varchar' ? 4 : 1) < 256 ===
+                column.size! * (column.type === 'varchar' ? 4 : 1) < 256;
+            if (!widening && typeName(prior) !== typeName(column)) affected = t.rows.length;
+            t.columns[i] = column;
+            t.keys.push(...structuredClone(a.keys));
+            for (const row of t.rows) {
+              if (row[i] === null && !column.nullable)
+                fail('ER_INVALID_USE_OF_NULL', 'Invalid NULL in ' + column.name);
+              row[i] = convert(column, row[i]);
+              if (column.auto && BigInt(String(row[i])) >= t.sequence.next)
+                t.sequence.next = BigInt(String(row[i])) + 1n;
+            }
+            break;
+          }
           case 'add':
             t.columns.push(a.column);
             t.keys.push(...a.keys);
@@ -444,6 +472,16 @@ export function ddl(ctx: Context, s: Statement) {
           }
         }
       schemaCheck(ctx, t, db);
+      if (s.actions.some((a) => a.kind === 'modify')) {
+        for (const [schema, children] of ctx.catalog)
+          for (const child of children.values())
+            if (
+              child.foreign.some(
+                (fk) => (fk.target.database ?? schema) === db && fk.target.table === t.name,
+              )
+            )
+              checkForeignColumns(ctx, child, schema);
+      }
       checkRows(ctx, t, db);
       break;
     }
@@ -451,7 +489,7 @@ export function ddl(ctx: Context, s: Statement) {
       return unsupported(s.kind);
   }
   foreignCheck(ctx, true);
-  return result();
+  return result([], [], affected);
 }
 function quote(s: string) {
   return "'" + s.replaceAll('\\', '\\\\').replaceAll("'", "''") + "'";
