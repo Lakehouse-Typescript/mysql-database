@@ -27,6 +27,7 @@ import {
   type Value,
 } from './model.js';
 import { children, compare, evaluate, key, like, text, truth, validate } from './expressions.js';
+import { parseJson } from './json.js';
 
 const widths = new Map(
   Object.entries({ tinyint: 8, smallint: 16, mediumint: 24, int: 32, bigint: 64, year: 16 }),
@@ -159,13 +160,7 @@ export function convert(c: Column, v: Scalar): Value {
     const value = c.type === 'float' ? Math.fround(+s) : +s;
     return Number.isFinite(value) ? value : range();
   }
-  if (c.type === 'json') {
-    try {
-      return JSON.stringify(JSON.parse(s));
-    } catch {
-      fail('ER_INVALID_JSON_TEXT', 'Invalid JSON text in ' + c.name);
-    }
-  }
+  if (c.type === 'json') return JSON.stringify(parseJson(s, c.name));
   if (c.type === 'date' || c.type.includes('time')) return temporal(c, s);
   if (/binary|blob/.test(c.type)) {
     const bytes = Buffer.from(v instanceof Uint8Array ? v : s);

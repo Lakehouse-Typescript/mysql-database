@@ -1,6 +1,6 @@
-# MySQL Database TypeScript — Embedded SQL for Node.js
+# MySQL Database TypeScript
 
-Run MySQL-style queries in memory or on disk. Use prepared statements in your application, share a local database with a MySQL client over TCP or create a fresh database for each integration test.
+Embed a MySQL-style database in Node.js. Keep a fresh database in memory for each test, save tables on disk or share them with MySQL clients over TCP.
 
 Node.js 22.15+ · [`mysql-database-typescript` on npm](https://www.npmjs.com/package/mysql-database-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
@@ -8,20 +8,25 @@ Node.js 22.15+ · [`mysql-database-typescript` on npm](https://www.npmjs.com/pac
 
 ## Quick start
 
+Try a query from the command line.
+
 ```sh
 npm install mysql-database-typescript
 npx mysql-database -e "SELECT 40 + 2 AS answer"
 ```
 
-The CLI prints `answer` and `42`.
+You’ll see one column, `answer`, with the value `42`.
 
 ## Try it from the checkout
 
-For the source build, run `npm ci` and `npm run build`, then `node bin/mysql-database.mjs -e "SELECT 40 + 2 AS answer"`.
+Build from the repository root with `npm ci` and `npm run build`. To try the same query, use `node bin/mysql-database.mjs -e "SELECT 40 + 2 AS answer"`.
 
 ## Embed a database
 
-Save this as `products.mjs` and run `node products.mjs`. The first lookup returns Coffee at the exact decimal price `4.25`. The second matches both products.
+Save this as `products.mjs` and run `node products.mjs`. One prepared statement finds products at or above a given price.
+
+- A minimum of `4.00` returns Coffee at exactly `4.25`.
+- Lower it to `3.50` and both products qualify, so the count is `2`.
 
 ```js
 import { MySQL } from 'mysql-database-typescript';

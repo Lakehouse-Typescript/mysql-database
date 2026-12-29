@@ -1,4 +1,5 @@
 import {
+  MySqlColumnFlag as F,
   MySqlColumnType as T,
   MySqlError,
   type MySqlResultColumnDefinition as Field,
@@ -25,9 +26,12 @@ import {
   compare,
   evaluate,
   key,
+  numeric,
   qualifiedOnly,
   resolve,
+  returnsJson,
   scaleOf,
+  text,
   truth,
   typedValue,
   validate,
@@ -183,6 +187,75 @@ function position(e: Expr, n: number) {
 }
 type Item = { expr: Expr; column: { -readonly [P in keyof Field]: Field[P] }; index?: number };
 
+const integerTypes = [T.Tiny, T.Short, T.Int24, T.Long, T.LongLong];
+const blobTypes = new Set([T.TinyBlob, T.MediumBlob, T.LongBlob, T.Blob]);
+const numericTypes = new Set([...integerTypes, T.NewDecimal, T.Float, T.Double]);
+
+function unionField(name: string, inputs: Field[]): Field {
+  const fields = inputs.filter((f) => f.type !== T.Null);
+  if (!fields.length)
+    return { name, type: T.String, characterSet: 63, flags: F.Binary, columnLength: 0 };
+  const types = new Set(fields.map((f) => f.type!));
+  const decimals = Math.max(...fields.map((f) => f.decimals ?? 0));
+  if (fields.every((f) => numericTypes.has(f.type!))) {
+    const unsigned = fields.every((f) => (f.flags ?? 0) & F.Unsigned);
+    const base = { name, characterSet: 63, flags: unsigned ? F.Unsigned : 0 };
+    if (types.has(T.Double) || types.has(T.Float)) {
+      const type = types.has(T.Double) || types.has(T.NewDecimal) ? T.Double : T.Float;
+      return { ...base, type, decimals: 31 };
+    }
+    // A signed result needs one more bit than its widest unsigned input.
+    const width = Math.max(
+      ...fields.map(
+        (f) => integerTypes.indexOf(f.type!) + Number(!unsigned && !!((f.flags ?? 0) & F.Unsigned)),
+      ),
+    );
+    const type = types.has(T.NewDecimal) ? T.NewDecimal : (integerTypes[width] ?? T.NewDecimal);
+    return { ...base, type, decimals };
+  }
+  const type = fields[0].type!;
+  if (types.size === 1 && type === T.Json) return { name, type, characterSet: 63 };
+  if (types.size === 1 && !blobTypes.has(type) && type !== T.String && type !== T.VarString)
+    return { name, type, decimals };
+  const binary = fields.some(
+    (f) =>
+      (f.type === T.String || f.type === T.VarString || blobTypes.has(f.type!)) && f.characterSet === 63,
+  );
+  const blob = types.has(T.Json) || fields.some((f) => blobTypes.has(f.type!));
+  return {
+    name,
+    type: blob ? T.Blob : T.VarString,
+    characterSet: binary ? 63 : 45,
+    flags: binary || types.has(T.Json) ? F.Binary : 0,
+  };
+}
+
+// Coerce before DISTINCT and ORDER BY. An empty branch contributes its declared
+// type and scale, while a leading NULL only supplies the result label.
+function unionColumns(sets: ResultSet[]): Field[] {
+  const first = sets[0].columns;
+  if (sets.some((set) => set.columns.length !== first.length))
+    fail('ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT', 'UNION column count mismatch');
+  return first.map(({ name }, i) => {
+    const field = unionField(
+      name,
+      sets.map((set) => set.columns[i]),
+    );
+    for (const set of sets) {
+      for (const row of set.rows) {
+        const v = row[i];
+        if (v === null) continue;
+        if (field.type === T.NewDecimal) row[i] = numeric(v).toFixed(field.decimals!);
+        else if (field.type === T.Double || field.type === T.Float) row[i] = Number(v);
+        else if (field.type === T.VarString || field.type === T.Blob)
+          row[i] =
+            field.characterSet === 63 ? (v instanceof Uint8Array ? v : Buffer.from(text(v))) : text(v);
+      }
+    }
+    return field;
+  });
+}
+
 function hasWindow(e: Expr): boolean {
   return e.kind === 'window' || children(e).some(hasWindow);
 }
@@ -244,19 +317,24 @@ export function select(
         describe,
       ),
     );
-    const columns = sets[0].columns;
+    const columns = unionColumns(sets);
+    // JSON comparisons are case-sensitive even when a mixed result is sent as text.
+    const sensitive = columns.map((f) => f.type === T.Json || !!((f.flags ?? 0) & F.Binary));
+    const distinctKey = sensitive.some(Boolean)
+      ? (row: Row) =>
+          key(row.map((v, i) => (sensitive[i] && typeof v === 'string' ? Buffer.from(v) : v)))
+      : key;
     let rows = sets[0].rows;
     for (let i = 1; i < sets.length; i++) {
-      if (sets[i].columns.length !== columns.length)
-        fail('ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT', 'UNION column count mismatch');
       rows = rows.concat(sets[i].rows);
-      if (!parts[i - 1].union!.all) rows = [...new Map(rows.map((row) => [key(row), row])).values()];
+      if (!parts[i - 1].union!.all)
+        rows = [...new Map(rows.map((row) => [distinctKey(row), row])).values()];
     }
     const frame = { fields: columns, row: [] };
     for (const o of last.order) validate(o.expr, frame);
     rows = sortRows(rows, last, (row, e) => {
       const i = position(e, columns.length);
-      return i < 0 ? evaluate(ctx, e, { fields: columns, row }) : row[i];
+      return i < 0 ? evaluate(ctx, e, { fields: columns, row }) : typedValue(columns[i], row[i]);
     });
     return { ...result(slice(ctx, last, rows)), columns };
   }
@@ -368,6 +446,8 @@ export function select(
     const i = e.kind === 'field' ? resolve(fields, e.name, e.table) : -1;
     const column: Field = {
       ...(i >= 0 ? fields[i] : {}),
+      ...(returnsJson(e, fields) ? { type: T.Json, characterSet: 63 } : {}),
+      ...(e.kind === 'decimal' ? { type: T.NewDecimal, decimals: scaleOf(e, fields) } : {}),
       name: p.alias ?? (i >= 0 ? fields[i].name : p.label),
     };
     items.push({ expr: e, column, index: i >= 0 ? i : undefined });
@@ -523,16 +603,41 @@ export function select(
     return i < 0 ? evaluate(ctx, e, scope) : typed(i, row[i]);
   });
   const data = slice(ctx, s, ordered).map((r) => r.row);
-  const columns = items.map(({ column }, i) => {
+  const columns = items.map(({ column, expr }, i) => {
     if (column.type !== undefined) return column;
     const types = new Set<T>();
-    for (const row of data) if (row[i] !== null) types.add(infer(row[i]));
+    let unsigned = false,
+      negative = false,
+      wide = false;
+    function inspect(v: Value) {
+      types.add(infer(v));
+      if (typeof v === 'number' || typeof v === 'bigint') negative ||= v < 0;
+      if (typeof v === 'bigint') {
+        unsigned ||= v > 0x7fffffffffffffffn;
+        wide ||= v < -0x8000000000000000n || v > 0xffffffffffffffffn;
+      }
+    }
+    if (expr.kind === 'literal' && expr.value instanceof Uint8Array)
+      return { ...column, type: T.VarString, characterSet: 63, flags: F.Binary };
+    if (expr.kind === 'literal' && expr.approximate) types.add(T.Double);
+    else if (expr.kind === 'literal') inspect(expr.value);
+    else if (expr.kind === 'parameter') inspect(ctx.params[expr.index]);
+    else for (const row of data) if (row[i] !== null) inspect(row[i]);
+    if (!types.size) {
+      const decimals = scaleOf(expr, fields);
+      if (decimals !== undefined) return { ...column, type: T.NewDecimal, decimals };
+    }
     const type =
       types.size <= 1
         ? ([...types][0] ?? T.VarString)
         : types.size === 2 && types.has(T.Double) && types.has(T.LongLong)
           ? T.Double
           : T.VarString;
+    if (type === T.LongLong && (wide || (unsigned && negative))) {
+      for (const row of data) if (row[i] !== null) row[i] = text(row[i]);
+      return { ...column, type: T.NewDecimal, decimals: 0 };
+    }
+    if (type === T.LongLong && unsigned) return { ...column, type, flags: F.Unsigned };
     return { ...column, type, ...(type === T.Blob ? { characterSet: 63 } : {}) };
   });
   return { ...result(data), columns };

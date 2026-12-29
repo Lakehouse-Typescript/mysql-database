@@ -15,7 +15,8 @@ import {
   type Value,
 } from './model.js';
 import type { MySqlResultColumnDefinition } from 'mysql-protocol';
-import { MySqlColumnType as T } from 'mysql-protocol';
+import { MySqlColumnFlag as F, MySqlColumnType as T, MySqlError } from 'mysql-protocol';
+import { extractJson, jsonNumber, parseJson } from './json.js';
 
 export type Scope = {
   fields: MySqlResultColumnDefinition[];
@@ -176,6 +177,19 @@ export function validate(e: Expr, scope: Scope, alias?: (name: string, table?: s
   const input = aggregateCall(e) || e.kind === 'window';
   for (const child of children(e)) validate(child, scope, input ? undefined : alias);
 }
+function constantPlaces(e: Expr): number | undefined {
+  if (e.kind === 'literal' && typeof e.value === 'number') return e.value;
+  if (e.kind !== 'call' || !e.args[0]) return;
+  const a = constantPlaces(e.args[0]);
+  if (a === undefined) return;
+  if (e.name === 'unary-') return -a;
+  if (!e.args[1]) return;
+  const b = constantPlaces(e.args[1]);
+  if (b === undefined) return;
+  if (e.name === '+') return a + b;
+  if (e.name === '-') return a - b;
+  if (e.name === '*') return a * b;
+}
 export function scaleOf(e: Expr, fields: Scope['fields']): number | undefined {
   if (e.kind === 'decimal') return Math.min(30, e.text.split('.')[1].length);
   if (e.kind === 'field') {
@@ -188,6 +202,11 @@ export function scaleOf(e: Expr, fields: Scope['fields']): number | undefined {
       : scaleOf(e.fn, fields);
   if (e.kind !== 'call' || !e.args.length) return;
   const a = scaleOf(e.args[0], fields);
+  if (e.name === 'round' && a !== undefined) {
+    const places = e.args[1] ? constantPlaces(e.args[1]) : 0;
+    // Bound parameters and per-row precisions keep the input column scale.
+    return places === undefined ? a : Math.min(a, Math.max(0, Math.trunc(places)));
+  }
   if (e.name === 'avg' || e.name === '/') return Math.min(30, (a ?? 0) + 4);
   if (['abs', 'unary-', 'unary+', 'sum', 'min', 'max'].includes(e.name)) return a;
   if (['+', '-', '*', '%', 'mod'].includes(e.name) && e.args[1]) {
@@ -216,24 +235,53 @@ function arithmetic(op: string, a: Scalar, b: Scalar): Scalar {
     return int(BigInt(n.toFixed()));
   return n;
 }
-function json(v: Scalar): unknown {
-  try {
-    return JSON.parse(text(v));
-  } catch {
-    return fail('ER_INVALID_JSON_TEXT', 'Invalid JSON text');
-  }
+const jsonFunctions = new Set(['json_array', 'json_object', 'json_arrayagg', 'json_extract', '->']);
+const predicates = new Set([
+  '=',
+  '!=',
+  '<>',
+  '<',
+  '<=',
+  '>',
+  '>=',
+  '<=>',
+  'in',
+  'between',
+  'exists',
+  'like',
+  'is true',
+  'is false',
+  'is null',
+  'is unknown',
+  'and',
+  '&&',
+  'or',
+  '||',
+  'xor',
+  'not',
+  'unary!',
+  'json_valid',
+]);
+export function returnsJson(e: Expr, fields: Scope['fields'] = []): boolean {
+  if (e.kind === 'field') return fields[resolve(fields, e.name, e.table)]?.type === T.Json;
+  if (e.kind === 'query' && e.select.projections.length === 1 && !e.select.union)
+    return returnsJson(e.select.projections[0].expr);
+  if (e.kind !== 'call') return false;
+  if (jsonFunctions.has(e.name)) return true;
+  if (!['coalesce', 'ifnull', 'if'].includes(e.name)) return false;
+  const choices = e.args
+    .slice(e.name === 'if' ? 1 : 0)
+    .filter((arg) => arg.kind !== 'literal' || arg.value !== null);
+  return choices.length > 0 && choices.every((arg) => returnsJson(arg, fields));
 }
-function jsonValue(v: Scalar) {
-  return typeof v === 'bigint' ? v.toString() : Decimal.isDecimal(v) ? v.toNumber() : v;
-}
-function extract(doc: Scalar, path: string, unquote: boolean): Scalar {
-  let value = json(doc);
-  if (!/^\$(?:\.\w+|\[\d+\])*$/.test(path)) unsupported('JSON path ' + path);
-  for (const part of path.slice(1).match(/\w+/g) ?? []) {
-    if (!value || typeof value !== 'object' || !Object.hasOwn(value, part)) return null;
-    value = (value as Record<string, unknown>)[part];
-  }
-  return unquote && typeof value === 'string' ? value : JSON.stringify(value);
+function jsonValue(v: Scalar, e: Expr, fields: Scope['fields']) {
+  if (v === null) return null;
+  if ((e.kind === 'literal' && e.boolean) || (e.kind === 'call' && predicates.has(e.name)))
+    return Boolean(v);
+  if (typeof v === 'bigint') return jsonNumber(String(v));
+  if (Decimal.isDecimal(v)) return jsonNumber(v.toFixed(scaleOf(e, fields) ?? v.dp()));
+  if (typeof v === 'string' && returnsJson(e, fields)) return parseJson(v);
+  return v;
 }
 function aggregateValue(
   ctx: Context,
@@ -260,7 +308,8 @@ function aggregateValue(
   if (fn === 'count') return values.length;
   if (!values.length) return null;
   if (fn === 'group_concat') return values.map(text).join(',');
-  if (fn === 'json_arrayagg') return JSON.stringify(values.map(jsonValue));
+  if (fn === 'json_arrayagg')
+    return JSON.stringify(values.map((v) => jsonValue(v, args[0], scope.fields)));
   if (fn === 'max' || fn === 'min')
     return values.reduce((a, b) => (compare(a, b) * (fn === 'max' ? 1 : -1) > 0 ? a : b));
   const sum = values.reduce<Decimal>((sum, v) => sum.plus(numeric(v)), new Exact(0));
@@ -416,11 +465,15 @@ export function evaluate(ctx: Context, e: Expr, scope: Scope = empty): Scalar {
             .map(text)
             .join(text(a));
     case 'json_array':
-      return JSON.stringify(values.map(jsonValue));
+      return JSON.stringify(values.map((v, i) => jsonValue(v, args[i], scope.fields)));
     case 'json_object': {
       if (values.length % 2) fail('ER_WRONG_ARGUMENTS', 'Expected key-value pairs');
       const pairs = [];
-      for (let i = 0; i < values.length; i += 2) pairs.push([text(values[i]), jsonValue(values[i + 1])]);
+      for (let i = 0; i < values.length; i += 2) {
+        if (values[i] === null)
+          throw new MySqlError('JSON object keys must be non-null', { errno: 3158, sqlState: '22032' });
+        pairs.push([text(values[i]), jsonValue(values[i + 1], args[i + 1], scope.fields)]);
+      }
       return JSON.stringify(Object.fromEntries(pairs));
     }
     case 'between':
@@ -493,13 +546,32 @@ export function evaluate(ctx: Context, e: Expr, scope: Scope = empty): Scalar {
     case 'round': {
       const dp = Math.max(-80, Math.min(80, Math.trunc(Number(b))));
       const factor = new Exact(10).pow(dp);
-      return numeric(a).mul(factor).round().div(factor).toNumber();
+      const rounded = numeric(a).mul(factor).round().div(factor);
+      if (Decimal.isDecimal(a)) return rounded;
+      if (!rounded.isInteger()) return rounded.toNumber();
+      const whole = BigInt(rounded.toFixed());
+      if (typeof a === 'bigint') {
+        const arg = args[0];
+        const field =
+          arg.kind === 'field' ? scope.fields[resolve(scope.fields, arg.name, arg.table)] : undefined;
+        const unsigned = a > 0x7fff_ffff_ffff_ffffn || !!((field?.flags ?? 0) & F.Unsigned);
+        if (a > 0xffff_ffff_ffff_ffffn || a < -(1n << 63n)) return rounded;
+        if (whole !== (unsigned ? BigInt.asUintN(64, whole) : BigInt.asIntN(64, whole)))
+          fail('ER_DATA_OUT_OF_RANGE', 'ROUND result exceeds the integer range');
+      }
+      return int(whole);
     }
     case 'floor':
-      return numeric(a).floor().toNumber();
     case 'ceil':
-    case 'ceiling':
-      return numeric(a).ceil().toNumber();
+    case 'ceiling': {
+      const n = numeric(a);
+      const whole = fn === 'floor' ? n.floor() : n.ceil();
+      // Wide DECIMAL inputs need a decimal result on the binary protocol.
+      if (Decimal.isDecimal(a) && n.e >= 17) return whole;
+      if (typeof a === 'number' && !Number.isSafeInteger(a) && Math.abs(a) > Number.MAX_SAFE_INTEGER)
+        return whole.toNumber();
+      return int(BigInt(whole.toFixed()));
+    }
     case 'greatest':
     case 'least':
       return values.reduce((x, y) => (compare(x, y) * (fn === 'least' ? -1 : 1) > 0 ? x : y));
@@ -546,14 +618,14 @@ export function evaluate(ctx: Context, e: Expr, scope: Scope = empty): Scalar {
     case '->':
     case '->>':
     case 'json_extract':
-      return extract(a, text(b), fn === '->>');
+      return extractJson(text(a), values.slice(1).map(text), fn === '->>');
     case 'json_unquote': {
       const s = text(a);
-      return s.startsWith('"') ? String(json(a)) : s;
+      return s.startsWith('"') ? String(parseJson(s)) : s;
     }
     case 'json_valid':
       try {
-        JSON.parse(text(a));
+        parseJson(text(a));
         return 1;
       } catch {
         return 0;

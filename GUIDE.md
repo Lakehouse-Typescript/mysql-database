@@ -26,6 +26,11 @@ Use distinct column names for object rows. Both `query()` and prepared `query()`
 to keep every column in order. When two different columns share a name, qualify
 the reference in `HAVING` or `ORDER BY`, for example `ORDER BY orders.id`.
 
+Bind a `Buffer` or `Uint8Array` to look up an indexed `BINARY` or `VARBINARY` key.
+Equality lookups and joins between binary keys use the exact bytes, including
+zero padding. For example, `db.query('SELECT id FROM receipts WHERE k = ?', [key])`
+matches the visible bytes of a sliced key. Use `EXPLAIN SELECT` to see the chosen index.
+
 Embedded statements run synchronously. Opening, closing, listening, and transaction callbacks
 return promises. A prepared statement lives as long as its session.
 
@@ -34,6 +39,27 @@ Use strings for exact decimal inputs, `bigint` for large integers, and `JSON.str
 The embedded API returns decimals and temporal values as strings, large integers as bigints,
 binary data as copied buffers, and JSON as text. Dates use UTC. TypeScript callers can provide
 a row type with `db.query<{ id: number }>('SELECT id FROM products')`.
+
+### Keep order IDs and prices exact
+
+Bind a large ID as a `bigint`. JSON constructors write it as a numeric token,
+and `->>` reads the exact digits as text. Use `jsonStrings: true` with mysql2
+to receive the complete JSON text for parsing in your application.
+
+```js
+db.exec('CREATE TABLE receipts (doc JSON)');
+db.query("INSERT INTO receipts VALUES (JSON_OBJECT('id', ?, 'price', 12.50))", [
+  9007199254740993n,
+]);
+const { rows } = db.query("SELECT doc, doc->>'$.id' AS id FROM receipts");
+// [{ doc: '{"id":9007199254740993,"price":12.50}', id: '9007199254740993' }]
+```
+
+`JSON_EXTRACT(doc, '$.id', '$.price')` collects matching paths in argument order.
+`JSON_ARRAYAGG(doc)` embeds the original documents in a single array.
+For numeric reports, `UNION` combines integers and decimals at a common scale.
+`SELECT 10.00 AS price UNION SELECT 2 UNION SELECT 2.0 ORDER BY 1` returns
+`2.00` and `10.00` in numeric order.
 
 ## Transactions
 

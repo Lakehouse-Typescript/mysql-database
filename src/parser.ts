@@ -277,8 +277,8 @@ class Parser {
     }
     if (this.eat('*')) return field('*');
     if (this.eat('null')) return { kind: 'literal', value: null };
-    if (this.eat('true')) return { kind: 'literal', value: 1 };
-    if (this.eat('false')) return { kind: 'literal', value: 0 };
+    if (this.eat('true')) return { kind: 'literal', value: 1, boolean: true };
+    if (this.eat('false')) return { kind: 'literal', value: 0, boolean: true };
     if (this.eat('not')) return call('not', this.expr(4));
     if (['-', '+', '!', '~'].includes(this.key)) return call('unary' + this.take(), this.expr(11));
     if (this.eat('exists'))
@@ -305,7 +305,7 @@ class Parser {
         };
       if (/[eE]/.test(text)) {
         if (!Number.isFinite(+text)) this.error('Number out of range');
-        return { kind: 'literal', value: +text };
+        return { kind: 'literal', value: +text, approximate: true };
       }
       return text.includes('.')
         ? { kind: 'decimal', text }

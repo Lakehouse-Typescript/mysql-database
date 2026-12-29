@@ -8,7 +8,7 @@ export type Scalar = Value | Decimal;
 export type Row = Value[];
 export type Name = { database?: string; table: string };
 export type Expr =
-  | { kind: 'literal'; value: Value }
+  | { kind: 'literal'; value: Value; boolean?: boolean; approximate?: boolean }
   | { kind: 'decimal'; text: string }
   | { kind: 'parameter'; index: number }
   | { kind: 'field'; name: string; table?: string }

@@ -13,8 +13,16 @@ const numericTypes = new Set([
   T.NewDecimal,
   T.Year,
 ]);
+const byteTypes = new Set([T.String, T.VarString, T.TinyBlob, T.Blob, T.MediumBlob, T.LongBlob]);
+function byteField(field: Field) {
+  // JSON and numeric results can also carry the binary collation.
+  return field.characterSet === 63 && byteTypes.has(field.type!);
+}
 const lookups = new WeakMap<Table, Map<number, Map<string, Row[]>>>();
 function encoded(value: Scalar, numbers: boolean) {
+  // One code unit per byte preserves NUL, invalid UTF-8 and trailing padding.
+  if (value instanceof Uint8Array)
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('latin1');
   return numbers ? numeric(value).toFixed() : key([value]);
 }
 function lookup(t: Table, i: number, numbers: boolean, value: Scalar) {
@@ -58,7 +66,13 @@ export function access(
   const v = evaluate(ctx, value);
   const numbers = numericTypes.has(fields[i].type!);
   // Mixed-type comparisons use MySQL coercion. Only choose a key when both encodings agree.
-  if (v instanceof Uint8Array || fields[i].characterSet === 63 || (!numbers && typeof v !== 'string'))
+  if (byteField(fields[i])) {
+    if (!(v instanceof Uint8Array)) return;
+  } else if (
+    v instanceof Uint8Array ||
+    fields[i].characterSet === 63 ||
+    (!numbers && typeof v !== 'string')
+  )
     return;
   return {
     name: index.name,
@@ -82,16 +96,24 @@ export function hashJoin(left: Field[], right: Field[], rows: Row[], on?: Expr, 
   const [i, j] = pair;
   const x = left[i],
     y = right[j];
-  if (!x.type || !y.type || x.characterSet === 63 || y.characterSet === 63) return;
+  if (!x.type || !y.type) return;
+  const bytes = byteField(x) && byteField(y);
+  if (!bytes && (x.characterSet === 63 || y.characterSet === 63)) return;
   const numbers = numericTypes.has(x.type);
   if (numbers !== numericTypes.has(y.type)) return;
   const map = new Map<string, number[]>();
-  rows.forEach((row, n) => {
-    if (row[j] === null) return;
+  for (const [n, row] of rows.entries()) {
+    if (row[j] === null) continue;
+    // Derived results can mix byte arrays with values that need SQL coercion.
+    if (bytes && !(row[j] instanceof Uint8Array)) return;
     const k = encoded(row[j], numbers),
       bucket = map.get(k);
     if (bucket) bucket.push(n);
     else map.set(k, [n]);
-  });
-  return (row: Row) => (row[i] === null ? [] : (map.get(encoded(row[i], numbers)) ?? []));
+  }
+  return (row: Row) => {
+    if (row[i] === null) return [];
+    if (bytes && !(row[i] instanceof Uint8Array)) return rows.keys();
+    return map.get(encoded(row[i], numbers)) ?? [];
+  };
 }
