@@ -415,6 +415,7 @@ export class Session {
       ...this.#ctx,
       catalog: this.#tx?.current ?? this.#engine.state,
       params: Array(count).fill(null),
+      preparing: true,
     };
     return {
       count,

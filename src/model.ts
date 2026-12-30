@@ -156,6 +156,7 @@ export interface Context {
   user: string;
   id: number;
   params: readonly Value[];
+  preparing?: boolean;
   now: string;
   lastId: number | bigint;
   rowCount: number;

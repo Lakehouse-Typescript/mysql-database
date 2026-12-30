@@ -159,6 +159,9 @@ export function infer(v: Value): T {
   return T.VarString;
 }
 export function slice<T>(ctx: Context, filter: Filter, rows: T[]) {
+  // COM_STMT_PREPARE requests metadata before LIMIT and OFFSET are bound.
+  // EXPLAIN and execution still validate their actual values.
+  if (ctx.preparing) return rows;
   function amount(e: Expr) {
     const n = evaluate(ctx, e);
     if ((typeof n !== 'number' && typeof n !== 'bigint') || !Number.isInteger(Number(n)) || n < 0)
@@ -280,6 +283,43 @@ function projectedIndex(name: string, items: Item[], names: string[], fields: Fi
   if (match >= 0) return match;
   if (ambiguous) fail('ER_NON_UNIQ_ERROR', "Column '" + name + "' is ambiguous");
   return original;
+}
+
+// A writer replaces the table's row array. Keep one ordering per snapshot,
+// shared by readers paging through that immutable array.
+const orderedPages = new WeakMap<Row[], { index: number; descending: boolean; rows: Row[] }>();
+function primaryPage(
+  ctx: Context,
+  s: Select,
+  rows: Row[],
+  fields: Field[],
+  items: Item[],
+  aliases: Map<string, number>,
+): ResultSet | undefined {
+  if (
+    !s.limit ||
+    s.order.length !== 1 ||
+    s.sources.length !== 1 ||
+    s.where ||
+    s.distinct ||
+    s.group.length ||
+    s.having ||
+    !items.every((item) => item.index !== undefined)
+  )
+    return;
+  const { expr, descending } = s.order[0];
+  if (expr.kind !== 'field') return;
+  const alias = expr.table ? undefined : aliases.get(lower(expr.name));
+  const index = alias === undefined ? resolve(fields, expr.name, expr.table) : items[alias].index!;
+  if (index < 0 || !((fields[index].flags ?? 0) & F.PrimaryKey)) return;
+  let cached = orderedPages.get(rows);
+  if (!cached || cached.index !== index || cached.descending !== descending) {
+    const ordered = sortRows(rows, s, (row) => typedValue(fields[index], row[index]));
+    cached = { index, descending, rows: ordered };
+    orderedPages.set(rows, cached);
+  }
+  const page = slice(ctx, s, cached.rows).map((row) => items.map((item) => row[item.index!]));
+  return { ...result(page), columns: items.map((item) => item.column) };
 }
 
 export function select(
@@ -509,6 +549,10 @@ export function select(
       return true;
     });
   }
+  if (!describe && s.limit) {
+    const page = primaryPage(ctx, s, rows, fields, items, orderColumns);
+    if (page) return page;
+  }
   if (s.where) rows = rows.filter((row) => truth(evaluate(ctx, s.where!, { ...scope, row })));
   const grouped =
     s.group.length > 0 ||
@@ -622,7 +666,9 @@ export function select(
     if (expr.kind === 'literal' && expr.approximate) types.add(T.Double);
     else if (expr.kind === 'literal') inspect(expr.value);
     else if (expr.kind === 'parameter') inspect(ctx.params[expr.index]);
-    else for (const row of data) if (row[i] !== null) inspect(row[i]);
+    // A computed column has one wire type across all pages, even when a
+    // signed value and an unsigned value land on different pages.
+    else for (const { row } of projected) if (row[i] !== null) inspect(row[i]);
     if (!types.size) {
       const decimals = scaleOf(expr, fields);
       if (decimals !== undefined) return { ...column, type: T.NewDecimal, decimals };

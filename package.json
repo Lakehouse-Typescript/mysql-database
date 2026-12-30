@@ -38,7 +38,10 @@
     "prepack": "npm run build",
     "test:drizzle": "npm run build && node tools/drizzle.mjs",
     "test:reference": "npm run build && node tools/compare.mjs",
-    "format:check": "prettier --check src test tools bin"
+    "format:check": "prettier --check src test tools bin",
+    "lint": "node scripts/lint.mjs",
+    "lint:folders": "node scripts/lint.mjs --folders",
+    "lint:code": "oxlint . --disable-nested-config --format unix"
   },
   "dependencies": {
     "mysql-protocol": ">=0.2.0",
@@ -46,6 +49,7 @@
   },
   "devDependencies": {
     "@types/node": ">=22",
+    "oxlint": ">=1.95.0",
     "typescript": ">=5.9",
     "mysql2": ">=3",
     "prettier": ">=3"

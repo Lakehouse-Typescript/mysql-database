@@ -61,6 +61,21 @@ For numeric reports, `UNION` combines integers and decimals at a common scale.
 `SELECT 10.00 AS price UNION SELECT 2 UNION SELECT 2.0 ORDER BY 1` returns
 `2.00` and `10.00` in numeric order.
 
+### Page through an ordered snapshot
+
+Bind a nonnegative integer for each page size and offset. Both the embedded API and
+the MySQL binary protocol accept page bounds at execution time.
+
+```js
+const page = db.prepare('SELECT id, name FROM products ORDER BY id LIMIT ? OFFSET ?');
+const first = page.query([100, 0]);
+const second = page.query([100, 100]);
+```
+
+For a consistent view across writes, issue the page queries in one transaction.
+A direct column projection ordered by a primary key column reuses the sorted rows
+of that snapshot across pages. Use a unique ordering to keep page boundaries stable.
+
 ## Transactions
 
 ```js
