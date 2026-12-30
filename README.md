@@ -2,7 +2,7 @@
 
 Embed a MySQL-style database in Node.js. Keep a fresh database in memory for each test, save tables on disk or share them with MySQL clients over TCP.
 
-Node.js 22.15+ · [`mysql-database-typescript` on npm](https://www.npmjs.com/package/mysql-database-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`mysql-database-typescript` on npm](https://www.npmjs.com/package/mysql-database-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 <a id="install"></a>
 
@@ -71,3 +71,9 @@ Explore [joins, window functions and indexes](https://github.com/Lakehouse-Types
 ## Storage
 
 Use `MySQL.open("./data")` to keep tables between runs. See [storage and backups](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/GUIDE.md#storage).
+
+## Command line
+
+After `npm run build`, use `node bin/mysql-database.mjs --help` for options or `node bin/mysql-database.mjs --version` to check the version. The installed command is `mysql-database`.
+
+Use `-e` for a single statement and `--data` to keep the database on disk. The [cache example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/independent-packages.md#cache-database-rows) checks a row through the SQL engine, the wire client and Redis.
