@@ -78,9 +78,24 @@ After `npm run build`, use `node bin/mysql-database.mjs --help` for options or `
 
 Use `-e` for a single statement and `--data` to keep the database on disk. The [cache example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/independent-packages.md#cache-database-rows) checks a row through the SQL engine, the wire client and Redis.
 
+## Run the example locally
+
+After installing dependencies, run `npm run demo` from the repository root to try the [local example](examples/quickstart.mjs). At 4.00 the query returns Coffee. At 3.50 it matches both products.
+
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `mysql-database` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `mysql-database`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `mysql-database` from that project.
 
 ```sh
 npm install

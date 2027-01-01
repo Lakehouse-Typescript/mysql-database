@@ -1,6 +1,8 @@
 # MySQL database API, transactions and storage
 
-[Quick start](README.md) · [Embedded API](#embedded-api) · [Transactions](#transactions) · [Connect with the MySQL CLI](#connect-with-the-mysql-cli) · [SQL coverage](#sql-coverage) · [Storage](#storage)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
+
+[Embedded API](#embedded-api) · [Transactions](#transactions) · [Connect with the MySQL CLI](#connect-with-the-mysql-cli) · [SQL coverage](#sql-coverage) · [Storage](#storage)
 
 ## Embedded API
 

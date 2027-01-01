@@ -32,6 +32,8 @@
     "mysql-database": "bin/mysql-database.mjs"
   },
   "scripts": {
+    "demo": "npm run build && node examples/quickstart.mjs",
+    "cli": "node bin/mysql-database.mjs",
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test test/*.test.mjs",

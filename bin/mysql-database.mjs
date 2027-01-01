@@ -19,7 +19,7 @@ async function main() {
 
   -e, --execute SQL  Run one script and exit
   -h, --help         Show this help
-  --version          Print the package version
+  --version          Print the installed version
 
 Server mode listens on 127.0.0.1 and reads MYSQL_DATABASE_PASSWORD.
 
