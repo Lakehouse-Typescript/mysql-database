@@ -25,6 +25,10 @@ export type ServerOptions = Omit<
   | 'replicateBinlog'
   | 'serverVersion'
 >;
+export interface OpenOptions {
+  database?: string;
+}
+
 export class MySQL {
   #engine: Engine;
   #session: Session;
@@ -34,7 +38,7 @@ export class MySQL {
     this.#engine = engine;
     this.#session = new Session(engine, db);
   }
-  static async open(path = ':memory:', options: { database?: string } = {}) {
+  static async open(path = ':memory:', options: OpenOptions = {}) {
     if (!path || options.database === '')
       throw new TypeError('Expected a database path and a nonempty database name');
     const disk = path === ':memory:' || path === 'memory://' ? undefined : await storage(path);
