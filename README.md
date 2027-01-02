@@ -1,6 +1,6 @@
-# MySQL Database TypeScript
+# MySQL Database TypeScript - Run SQL in Node.js and serve MySQL clients
 
-Embed a MySQL-style database in Node.js. Keep a fresh database in memory for each test, save tables on disk or share them with MySQL clients over TCP.
+Start each test with a fresh in-memory database, save tables on disk or share them with MySQL clients over TCP.
 
 Node.js 22.15+ · [`mysql-database-typescript` on npm](https://www.npmjs.com/package/mysql-database-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/mysql-database/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
